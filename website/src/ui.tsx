@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 
-export type Route = 'home' | 'about' | 'services' | 'exams' | 'governance' | 'contact' | 'inbox';
+export type Route = 'home' | 'about' | 'services' | 'school-hub' | 'exams' | 'governance' | 'contact' | 'inbox';
 export type Loc = { route: Route; sub: string };
 
 export const NAV: { route: Route; label: string }[] = [
     { route: 'home', label: 'Home' },
     { route: 'about', label: 'About us' },
     { route: 'services', label: 'Services' },
-    { route: 'exams', label: 'ExamHub' },
+    { route: 'school-hub', label: 'School Hub' },
     // { route: 'governance', label: 'Governance' },
     { route: 'contact', label: 'Contact us' },
 ];
@@ -42,9 +42,9 @@ function parse(): Loc {
         .split('/')
         .filter(Boolean);
     const first = parts[0] ?? '';
-    const all: string[] = [...NAV.map((n) => n.route), 'inbox'];
+    const all: string[] = [...NAV.map((n) => n.route), 'exams', 'inbox'];
     const route = (all.includes(first) ? first : 'home') as Route;
-    return { route, sub: route === 'exams' ? parts[1] ?? '' : '' };
+    return { route, sub: route === 'exams' || route === 'school-hub' ? parts[1] ?? '' : '' };
 }
 
 export function useRoute(): Loc {

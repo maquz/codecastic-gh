@@ -5,6 +5,7 @@ import { TRACKS } from '../exams';
 import { navigate } from '../ui';
 import { SchoolAuthModal, SchoolAdminPortalView, TeacherPortalView, isTeacherUser } from './SchoolTeacherPortal';
 import type { PortalUser } from './SchoolTeacherPortal';
+import SpecialLessonNotesAdmin from './SpecialLessonNotesAdmin';
 import {
     GraduationCap,
     BookOpen,
@@ -306,18 +307,31 @@ const PROMOTION_RANK_CODE_BY_ID: Record<string, string> = {
 };
 const LETTERS = ['A', 'B', 'C', 'D'];
 
-function isSchoolStaffOrAdmin(u?: StudentUser | null): boolean {
+function isSchoolAdminUser(u?: StudentUser | null): boolean {
     if (!u) return false;
-    return !!(
+    return u.role === 'school_admin' || u.accountType === 'school_admin';
+}
+
+function hasAdminPortalAccess(u?: StudentUser | null): boolean {
+    if (!u) return false;
+    const isMark = Boolean(u.email && u.email.trim().toLowerCase() === 'anibrikamark@gmail.com');
+    return Boolean(
+        isMark ||
         u.isSuperAdmin ||
-        u.role === 'superadmin' ||
-        u.role === 'admin' ||
-        u.role === 'school_admin' ||
-        u.role === 'teacher' ||
-        u.role === 'editor' ||
         u.adminRole === 'superadmin' ||
         u.adminRole === 'admin' ||
         u.adminRole === 'editor' ||
+        u.role === 'superadmin' ||
+        u.role === 'admin' ||
+        u.role === 'editor'
+    );
+}
+
+function isSchoolStaffOrAdmin(u?: StudentUser | null): boolean {
+    if (!u) return false;
+    return !!(
+        hasAdminPortalAccess(u) ||
+        isSchoolAdminUser(u) ||
         isTeacherUser(u)
     );
 }
@@ -718,6 +732,25 @@ export default function ExamHubPortal({
     const [schoolTab, setSchoolTab] = useState<'overview' | 'teachers' | 'students' | 'analysis' | 'profile' | 'lab'>('overview');
     const isGesPromoSection = activeSlug === 'ges-promotion' || initialLevel === 'GES-PROMO';
 
+    const routeUserToPortal = useCallback(
+        (u: StudentUser) => {
+            if (isSchoolAdminUser(u)) {
+                setTab('school');
+            } else if (isTeacherUser(u)) {
+                setTab('teacher');
+            } else if (hasAdminPortalAccess(u)) {
+                setTab('admin');
+            } else {
+                setTab('student');
+                const targetSlug = slugForUser(u);
+                if (!userMatchesSection(u, activeSlug) && targetSlug !== activeSlug) {
+                    navigate(`/exams/${targetSlug}`);
+                }
+            }
+        },
+        [activeSlug]
+    );
+
     useEffect(() => {
         const saved = localStorage.getItem(TOKEN_KEY);
         if (!saved) {
@@ -729,10 +762,8 @@ export default function ExamHubPortal({
                 const u = r.data.user;
                 setUser(u);
                 setToken(saved);
-                if (u?.role === 'school_admin') {
-                    setTab('school');
-                } else if (isTeacherUser(u)) {
-                    setTab('teacher');
+                if (u) {
+                    routeUserToPortal(u);
                 }
             })
             .catch(() => {
@@ -747,7 +778,7 @@ export default function ExamHubPortal({
     useEffect(() => {
         if (isTeacherUser(user) && tab === 'student') {
             setTab('teacher');
-        } else if (user?.role === 'school_admin' && tab === 'student') {
+        } else if (isSchoolAdminUser(user) && tab === 'student') {
             setTab('school');
         }
     }, [user, tab]);
@@ -756,16 +787,7 @@ export default function ExamHubPortal({
         localStorage.setItem(TOKEN_KEY, newToken);
         setUser(newUser);
         setToken(newToken);
-        if (newUser.role === 'school_admin') {
-            setTab('school');
-        } else if (isTeacherUser(newUser)) {
-            setTab('teacher');
-        } else {
-            const targetSlug = slugForUser(newUser);
-            if (targetSlug !== activeSlug) {
-                navigate(`/exams/${targetSlug}`);
-            }
-        }
+        routeUserToPortal(newUser);
     };
 
     const handleStudentLogout = async () => {
@@ -803,6 +825,17 @@ export default function ExamHubPortal({
             <header className="sticky top-0 z-30 border-b border-slate-200 bg-white shadow-sm w-full max-w-full">
                 <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
                     <div className="flex items-center gap-3">
+                        <a
+                            href="/school-hub"
+                            onClick={(e) => {
+                                e.preventDefault();
+                                navigate('/school-hub');
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#364c83] transition hover:bg-indigo-100"
+                        >
+                            <School size={14} />
+                            School Hub
+                        </a>
                         <a
                             href="/"
                             onClick={(e) => {
@@ -853,19 +886,19 @@ export default function ExamHubPortal({
                         )}
 
                         <nav className="flex items-center gap-1 rounded-lg bg-slate-100 p-1" aria-label="Portal mode">
-                            {(!user || (user.role !== 'school_admin' && !isTeacherUser(user))) && (
+                            {(!user || (!isSchoolAdminUser(user) && !isTeacherUser(user))) && (
                                 <button
                                     type="button"
                                     onClick={() => setTab('student')}
-                                    className={`rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold capitalize transition ${
+                                    className={`rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold transition ${
                                         tab === 'student' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'
                                     }`}
                                 >
-                                    Student Portal
+                                    {user?.accountType === 'ges-promo' ? 'GES Promotion Portal' : 'Student Portal'}
                                 </button>
                             )}
 
-                            {user?.role === 'school_admin' && (
+                            {isSchoolAdminUser(user) && (
                                 <button
                                     type="button"
                                     onClick={() => setTab('school')}
@@ -891,7 +924,7 @@ export default function ExamHubPortal({
                                 </button>
                             )}
 
-                            {(!user || (user.role !== 'school_admin' && !isTeacherUser(user))) && (
+                            {!user && (
                                 <button
                                     type="button"
                                     onClick={() => setShowSchoolAuthModal(true)}
@@ -1005,7 +1038,7 @@ export default function ExamHubPortal({
                         onSwitchToStudent={() => setTab('student')}
                     />
                 ) : tab === 'school' ? (
-                    user && user.role === 'school_admin' ? (
+                    user && isSchoolAdminUser(user) ? (
                         <SchoolAdminPortalView
                             user={user as unknown as PortalUser}
                             token={token}
@@ -1099,7 +1132,7 @@ export default function ExamHubPortal({
                         activeTab={teacherTab}
                         onTabChange={(t) => setTeacherTab(t)}
                     />
-                ) : user && user.role === 'school_admin' ? (
+                ) : user && isSchoolAdminUser(user) ? (
                     <SchoolAdminPortalView
                         user={user as unknown as PortalUser}
                         token={token}
@@ -1584,7 +1617,8 @@ function StudentAuthView({
                                     </span>
                                     <input
                                         required
-                                        type="email"
+                                        type={mode === 'register' ? 'email' : 'text'}
+                                        inputMode="email"
                                         value={email}
                                         onChange={(e) => setEmail(e.target.value)}
                                         placeholder="admin@ges.gov.gh"
@@ -1765,7 +1799,7 @@ function StudentAuthView({
                 </h2>
                 <p className="mt-1 text-sm text-slate-500">
                     {mode === 'login'
-                        ? 'Enter your registered email and password to access exams and track your scores.'
+                        ? 'Enter your registered email and password to sign in — you will be taken straight to your portal.'
                         : mode === 'recover'
                         ? 'Enter your registered email address below to view your recovered password or set a new one directly in the browser.'
                         : 'Register with your details below to start practising exams on ExamHub.'}
@@ -1803,7 +1837,7 @@ function StudentAuthView({
                                             : 'text-slate-500 hover:text-slate-800'
                                     }`}
                                 >
-                                    ✉️ Private Candidate (Email)
+                                    ✉️ Email &amp; Password
                                 </button>
                             </div>
                         )}
@@ -1849,10 +1883,11 @@ function StudentAuthView({
                                         </Field>
                                     )}
 
-                                    <Field label="Email Address">
+                                    <Field label={mode === 'login' ? 'Email Address or Account ID' : 'Email Address'}>
                                         <input
                                             required
-                                            type="email"
+                                            type={mode === 'register' ? 'email' : 'text'}
+                                            inputMode="email"
                                             value={email}
                                             onChange={(e) => setEmail(e.target.value)}
                                             placeholder="e.g. kofi@example.com"
@@ -5502,7 +5537,7 @@ function AdminView({
     );
 }
 
-type AdminTab = 'candidates' | 'questions' | 'subjects' | 'results' | 'messages' | 'timers' | 'ai' | 'admins';
+type AdminTab = 'candidates' | 'questions' | 'subjects' | 'results' | 'messages' | 'timers' | 'ai' | 'lesson-notes' | 'admins';
 
 function AdminPanel({
     code,
@@ -5591,6 +5626,7 @@ function AdminPanel({
         { id: 'ai', label: 'AI & Settings', icon: Sparkles },
     ];
     if (isSuperAdmin) {
+        tabs.push({ id: 'lesson-notes', label: 'Lesson Notes (PDF)', icon: FileText });
         tabs.push({ id: 'admins', label: 'Admins & Editors', icon: ShieldCheck });
     }
 
@@ -5705,6 +5741,14 @@ function AdminPanel({
                 )}
                 {tab === 'timers' && <AdminTimers code={code} flash={flash} />}
                 {tab === 'ai' && <AdminAiSettings code={code} flash={flash} />}
+                {tab === 'lesson-notes' && isSuperAdmin && (
+                    <SpecialLessonNotesAdmin
+                        code={code}
+                        token={token}
+                        subjects={subjects}
+                        flash={flash}
+                    />
+                )}
                 {tab === 'admins' && isSuperAdmin && (
                     <AdminsRolesAdmin
                         code={code}
@@ -7044,6 +7088,12 @@ function QuestionsAdmin({
     const [auditEditableExplanation, setAuditEditableExplanation] = useState('');
     const [applyingFix, setApplyingFix] = useState(false);
     const [filterIssuesOnly, setFilterIssuesOnly] = useState(false);
+    const [selectedQuestionIds, setSelectedQuestionIds] = useState<string[]>([]);
+    const [bulkDeleting, setBulkDeleting] = useState(false);
+
+    useEffect(() => {
+        setSelectedQuestionIds([]);
+    }, [selectedTrackSlug, selectedSubjectId, fLevel, filterIssuesOnly]);
 
     const authPasscode = code || token || (typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) || '' : '');
 
@@ -7249,10 +7299,10 @@ function QuestionsAdmin({
         if (activeTrack) {
             if (activeTrack.code === null) {
                 setLevel(4);
-                setFLevel('all');
+                setFLevel(4);
             } else if (activeTrack.code === 'SHS') {
                 setLevel('SHS 1');
-                setFLevel('all');
+                setFLevel('SHS 1');
             } else {
                 setLevel(activeTrack.code);
                 setFLevel(activeTrack.code);
@@ -7640,6 +7690,7 @@ function QuestionsAdmin({
         try {
             await api.post(`/api/admin/questions/${encodeURIComponent(q.id)}/delete`, { passcode: authPasscode });
             if (editingId === q.id) setEditingId(null);
+            setSelectedQuestionIds((prev) => prev.filter((id) => id !== q.id));
             if (setQuestions) {
                 setQuestions((prev) => prev.filter((item) => item.id !== q.id));
             }
@@ -7648,6 +7699,181 @@ function QuestionsAdmin({
         } catch (e2) {
             flash(false, errMsg(e2, 'Could not delete question.'));
         }
+    };
+
+    const bulkRemoveQuestions = async (targetIds: string[], contextLabel: string) => {
+        const uniqueIds = Array.from(new Set(targetIds.filter(Boolean)));
+        if (uniqueIds.length === 0) return;
+        const confirmed = window.confirm(
+            `Delete ${uniqueIds.length} ${uniqueIds.length === 1 ? 'question' : 'questions'} (${contextLabel})?\n\nThis action cannot be undone.`
+        );
+        if (!confirmed) return;
+
+        setBulkDeleting(true);
+        try {
+            await api.post('/api/admin/questions/bulk-delete', {
+                passcode: authPasscode,
+                ids: uniqueIds,
+            });
+            const deletedSet = new Set(uniqueIds);
+            if (editingId && deletedSet.has(editingId)) setEditingId(null);
+            setSelectedQuestionIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+            if (setQuestions) {
+                setQuestions((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+            }
+            await reload();
+            flash(true, `Deleted ${uniqueIds.length} ${uniqueIds.length === 1 ? 'question' : 'questions'} successfully.`);
+        } catch (e2) {
+            flash(false, errMsg(e2, 'Could not delete selected questions.'));
+        } finally {
+            setBulkDeleting(false);
+        }
+    };
+
+    const downloadUploadedQuestions = (format: 'csv' | 'json' | 'word', targetList: AdminQ[]) => {
+        if (!activeTrack || !activeSubject || targetList.length === 0) {
+            flash(false, 'No questions available to download.');
+            return;
+        }
+        const safeSubj = activeSubject.name.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+        const safeTrack = activeTrack.label.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+        const levelSuffix = fLevel === 'all' ? 'All_Levels' : String(levelLabel(fLevel)).replace(/[^a-zA-Z0-9]+/g, '_');
+
+        const triggerDownload = (content: string, mime: string, ext: string) => {
+            const blob = new Blob([content], { type: mime });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `ExamHub_${safeTrack}_${safeSubj}_${levelSuffix}_Questions.${ext}`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        };
+
+        const letterOf = (idx: number) => LETTERS[idx] || 'A';
+
+        if (isGesPromoPortal) {
+            const defaultRank = PROMOTION_RANK_CODE_BY_ID[activeSubject.id] || 'AD_II';
+            if (format === 'json') {
+                const payload = targetList.map((q) => ({
+                    year: q.year || '',
+                    rank: q.rank || defaultRank,
+                    category: q.category || '',
+                    question: q.text,
+                    options: Array.isArray(q.options) ? q.options : ['', '', '', ''],
+                    correctAnswer: letterOf(q.correctIndex),
+                    explanation: q.explanation || '',
+                }));
+                triggerDownload(JSON.stringify(payload, null, 2), 'application/json;charset=utf-8', 'json');
+                flash(true, `Downloaded ${targetList.length} questions as JSON.`);
+                return;
+            }
+            if (format === 'csv') {
+                const rows: string[][] = [
+                    ['Year', 'Rank', 'Category', 'Question', 'Option A', 'Option B', 'Option C', 'Option D', 'Correct Answer', 'Explanation'],
+                    ...targetList.map((q) => {
+                        const opts = Array.isArray(q.options) ? q.options : ['', '', '', ''];
+                        return [
+                            q.year || '',
+                            q.rank || defaultRank,
+                            q.category || '',
+                            q.text || '',
+                            opts[0] || '',
+                            opts[1] || '',
+                            opts[2] || '',
+                            opts[3] || '',
+                            letterOf(q.correctIndex),
+                            q.explanation || '',
+                        ];
+                    }),
+                ];
+                const csvText =
+                    '\uFEFF' +
+                    rows.map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+                triggerDownload(csvText, 'text/csv;charset=utf-8', 'csv');
+                flash(true, `Downloaded ${targetList.length} questions as CSV.`);
+                return;
+            }
+            const blocks = targetList.map((q) => {
+                const opts = Array.isArray(q.options) ? q.options : ['', '', '', ''];
+                const lines = [
+                    '---',
+                    ...(q.year ? [`Year: ${q.year}`] : []),
+                    `Rank: ${q.rank || defaultRank}`,
+                    ...(q.category ? [`Category: ${q.category}`] : []),
+                    `Question: ${q.text || ''}`,
+                    `A) ${opts[0] || ''}`,
+                    `B) ${opts[1] || ''}`,
+                    `C) ${opts[2] || ''}`,
+                    `D) ${opts[3] || ''}`,
+                    `Correct: ${letterOf(q.correctIndex)}`,
+                    ...(q.explanation ? [`Explanation: ${q.explanation}`] : []),
+                    '',
+                ];
+                return lines.join('\r\n');
+            });
+            triggerDownload(blocks.join('\r\n'), 'application/msword;charset=utf-8', 'doc');
+            flash(true, `Downloaded ${targetList.length} questions as Word (.doc).`);
+            return;
+        }
+
+        if (format === 'json') {
+            const payload = targetList.map((q) => ({
+                question: q.text,
+                options: Array.isArray(q.options) ? q.options : ['', '', '', ''],
+                correctAnswer: letterOf(q.correctIndex),
+                explanation: q.explanation || '',
+                level: String(q.level),
+            }));
+            triggerDownload(JSON.stringify(payload, null, 2), 'application/json;charset=utf-8', 'json');
+            flash(true, `Downloaded ${targetList.length} questions as JSON.`);
+            return;
+        }
+
+        if (format === 'csv') {
+            const rows: string[][] = [
+                ['Question', 'Option A', 'Option B', 'Option C', 'Option D', 'Correct Answer', 'Explanation', 'Level'],
+                ...targetList.map((q) => {
+                    const opts = Array.isArray(q.options) ? q.options : ['', '', '', ''];
+                    return [
+                        q.text || '',
+                        opts[0] || '',
+                        opts[1] || '',
+                        opts[2] || '',
+                        opts[3] || '',
+                        letterOf(q.correctIndex),
+                        q.explanation || '',
+                        String(q.level),
+                    ];
+                }),
+            ];
+            const csvText =
+                '\uFEFF' +
+                rows.map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+            triggerDownload(csvText, 'text/csv;charset=utf-8', 'csv');
+            flash(true, `Downloaded ${targetList.length} questions as CSV.`);
+            return;
+        }
+
+        const blocks = targetList.map((q) => {
+            const opts = Array.isArray(q.options) ? q.options : ['', '', '', ''];
+            const lines = [
+                '---',
+                `Level: ${levelLabel(q.level)}`,
+                `Question: ${q.text || ''}`,
+                `A) ${opts[0] || ''}`,
+                `B) ${opts[1] || ''}`,
+                `C) ${opts[2] || ''}`,
+                `D) ${opts[3] || ''}`,
+                `Correct: ${letterOf(q.correctIndex)}`,
+                ...(q.explanation ? [`Explanation: ${q.explanation}`] : []),
+                '',
+            ];
+            return lines.join('\r\n');
+        });
+        triggerDownload(blocks.join('\r\n'), 'application/msword;charset=utf-8', 'doc');
+        flash(true, `Downloaded ${targetList.length} questions as Word (.doc).`);
     };
 
     const subjectName = (id: string) =>
@@ -7869,6 +8095,22 @@ function QuestionsAdmin({
     );
     const issueQuestions = shown.filter((q) => getQuestionIssue(q) !== null);
     const displayedQuestions = filterIssuesOnly ? issueQuestions : shown;
+    const displayedIdSet = new Set(displayedQuestions.map((q) => q.id));
+    const selectedDisplayedIds = selectedQuestionIds.filter((id) => displayedIdSet.has(id));
+    const selectedDisplayedSet = new Set(selectedDisplayedIds);
+    const selectedDisplayedQuestions = displayedQuestions.filter((q) => selectedDisplayedSet.has(q.id));
+    const allDisplayedSelected = displayedQuestions.length > 0 && selectedDisplayedIds.length === displayedQuestions.length;
+    const downloadTargetList = selectedDisplayedQuestions.length > 0 ? selectedDisplayedQuestions : displayedQuestions;
+    const toggleSelectQuestion = (id: string) => {
+        setSelectedQuestionIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+    };
+    const toggleSelectAllDisplayed = () => {
+        if (allDisplayedSelected) {
+            setSelectedQuestionIds((prev) => prev.filter((id) => !displayedIdSet.has(id)));
+        } else {
+            setSelectedQuestionIds((prev) => Array.from(new Set([...prev, ...displayedQuestions.map((q) => q.id)])));
+        }
+    };
 
     return (
         <div className="space-y-6">
@@ -7969,7 +8211,11 @@ function QuestionsAdmin({
                             <Field label={isShsPortal ? 'Default SHS Form for Upload' : 'Default Class Level for Upload'}>
                                 <select
                                     value={String(level)}
-                                    onChange={(e) => setLevel(parseLevel(e.target.value))}
+                                    onChange={(e) => {
+                                        const nextLevel = parseLevel(e.target.value);
+                                        setLevel(nextLevel);
+                                        setFLevel(nextLevel);
+                                    }}
                                     className="input"
                                 >
                                     {multiLevelList.map((l) => (
@@ -8168,7 +8414,11 @@ Level: ${levelLabel(level)}`}
                             <Field label={isShsPortal ? 'SHS Form (SHS 1 to 3)' : 'Class Level (Basic 4 to 9)'}>
                                 <select
                                     value={String(level)}
-                                    onChange={(e) => setLevel(parseLevel(e.target.value))}
+                                    onChange={(e) => {
+                                        const nextLevel = parseLevel(e.target.value);
+                                        setLevel(nextLevel);
+                                        setFLevel(nextLevel);
+                                    }}
                                     className="input"
                                 >
                                     {multiLevelList.map((l) => (
@@ -8323,6 +8573,109 @@ Level: ${levelLabel(level)}`}
                         )}
                     </div>
                 </div>
+
+                {displayedQuestions.length > 0 && (
+                    <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                                <input
+                                    type="checkbox"
+                                    checked={allDisplayedSelected}
+                                    onChange={toggleSelectAllDisplayed}
+                                    className="h-4 w-4 rounded border-slate-300 text-[#364c83] focus:ring-[#364c83]"
+                                />
+                                <span>
+                                    {allDisplayedSelected
+                                        ? `All ${displayedQuestions.length} selected`
+                                        : `Select all (${displayedQuestions.length})`}
+                                </span>
+                            </label>
+                            {selectedDisplayedIds.length > 0 && (
+                                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-bold text-[#364c83]">
+                                    {selectedDisplayedIds.length} selected
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedQuestionIds([])}
+                                        className="ml-0.5 text-[#364c83] hover:text-[#1f2d57] underline font-semibold"
+                                    >
+                                        Clear
+                                    </button>
+                                </span>
+                            )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-semibold text-slate-500 mr-0.5">
+                                {selectedDisplayedIds.length > 0
+                                    ? `Download Selected (${selectedDisplayedIds.length}):`
+                                    : `Download (${displayedQuestions.length}):`}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => downloadUploadedQuestions('csv', downloadTargetList)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-[#364c83] hover:bg-indigo-50 hover:text-[#364c83] transition"
+                                title="Download questions as CSV (Excel-ready)"
+                            >
+                                <Download size={12} />
+                                CSV
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => downloadUploadedQuestions('json', downloadTargetList)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-[#364c83] hover:bg-indigo-50 hover:text-[#364c83] transition"
+                                title="Download questions as JSON"
+                            >
+                                <Download size={12} />
+                                JSON
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => downloadUploadedQuestions('word', downloadTargetList)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-[#364c83] hover:bg-indigo-50 hover:text-[#364c83] transition"
+                                title="Download questions as Word (.doc)"
+                            >
+                                <Download size={12} />
+                                Word
+                            </button>
+
+                            <div className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block" />
+
+                            {selectedDisplayedIds.length > 0 && (
+                                <button
+                                    type="button"
+                                    disabled={bulkDeleting}
+                                    onClick={() =>
+                                        bulkRemoveQuestions(
+                                            selectedDisplayedIds,
+                                            `selected from ${activeSubject.name} · ${activeTrack.label}`
+                                        )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 transition shadow-2xs"
+                                >
+                                    {bulkDeleting ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                                    Delete Selected ({selectedDisplayedIds.length})
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                disabled={bulkDeleting}
+                                onClick={() =>
+                                    bulkRemoveQuestions(
+                                        displayedQuestions.map((q) => q.id),
+                                        `${filterIssuesOnly ? 'all flagged ' : ''}${activeSubject.name} · ${activeTrack.label}${
+                                            isMultiLevelPortal && fLevel !== 'all' ? ` · ${levelLabel(fLevel)}` : ''
+                                        }`
+                                    )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 hover:border-red-300 disabled:opacity-50 transition"
+                                title="Delete all currently shown questions in this filter"
+                            >
+                                {bulkDeleting ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                                Delete All Shown ({displayedQuestions.length})
+                            </button>
+                        </div>
+                    </div>
+                )}
 
                 {lastUpdatedNotice && (
                     <div className="mt-3 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900 flex items-center justify-between">
@@ -8512,25 +8865,41 @@ Level: ${levelLabel(level)}`}
                         }
 
                         return (
-                            <div key={q.id} className="rounded-lg border border-slate-200 p-3.5 transition hover:border-slate-300">
+                            <div
+                                key={q.id}
+                                className={`rounded-lg border p-3.5 transition ${
+                                    selectedDisplayedSet.has(q.id)
+                                        ? 'border-[#364c83] bg-indigo-50/25'
+                                        : 'border-slate-200 hover:border-slate-300'
+                                }`}
+                            >
                                 <div className="flex items-start justify-between gap-3">
-                                    <div>
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                            <span className="text-xs font-medium text-[#364c83]">
-                                                {subjectName(q.subjectId)} &middot; {levelLabel(q.level)}
-                                            </span>
-                                            {q.year && (
-                                                <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#364c83]">
-                                                    {q.year}
+                                    <div className="flex items-start gap-2.5 min-w-0">
+                                        <input
+                                            type="checkbox"
+                                            checked={selectedDisplayedSet.has(q.id)}
+                                            onChange={() => toggleSelectQuestion(q.id)}
+                                            aria-label="Select question"
+                                            className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-[#364c83] focus:ring-[#364c83] cursor-pointer"
+                                        />
+                                        <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="text-xs font-medium text-[#364c83]">
+                                                    {subjectName(q.subjectId)} &middot; {levelLabel(q.level)}
                                                 </span>
-                                            )}
-                                            {q.category && (
-                                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                                                    {q.category}
-                                                </span>
-                                            )}
+                                                {q.year && (
+                                                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#364c83]">
+                                                        {q.year}
+                                                    </span>
+                                                )}
+                                                {q.category && (
+                                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                                                        {q.category}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <p className="mt-1 text-sm font-medium text-slate-900">{q.text}</p>
                                         </div>
-                                        <p className="mt-1 text-sm font-medium text-slate-900">{q.text}</p>
                                     </div>
                                     <div className="flex shrink-0 items-center gap-1">
                                         <button
@@ -8554,10 +8923,11 @@ Level: ${levelLabel(level)}`}
                                         <button
                                             type="button"
                                             onClick={() => remove(q)}
-                                            className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 hover:border-red-300"
                                             aria-label="Delete question"
                                         >
-                                            <Trash2 size={15} />
+                                            <Trash2 size={13} />
+                                            Delete
                                         </button>
                                     </div>
                                 </div>

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { router, json, error, db } from './sdk';
 import { sendContactNotification, sendDirectReply } from './mailer';
+import { createSchoolHubRoutes } from './schoolHub';
 
 /* ------------------------------------------------------------------ */
 /* Password & Auth Helpers                                             */
@@ -20,6 +21,53 @@ function verifyPassword(password: string, stored: string): boolean {
     const keyBuf = Buffer.from(key, 'hex');
     if (derivedBuf.length !== keyBuf.length) return false;
     return crypto.timingSafeEqual(derivedBuf, keyBuf);
+}
+
+function verifyUserPassword(password: string, user: any): boolean {
+    if (!user || typeof user !== 'object') return false;
+    const raw = String(password ?? '');
+    const trimmed = raw.trim();
+    const candidates = trimmed && trimmed !== raw ? [raw, trimmed] : [raw];
+    for (const cand of candidates) {
+        if (user.passwordPlain && String(user.passwordPlain) === cand) return true;
+        if (user.passwordHash && verifyPassword(cand, String(user.passwordHash))) return true;
+    }
+    return false;
+}
+
+function authenticateUserByIdentifier(users: any[], identifier: string, password: string): any | null {
+    const identLower = String(identifier || '').trim().toLowerCase();
+    if (!identLower || !password) return null;
+
+    const matched = users.filter((u: any) => {
+        const uEmail = String(u.email || '').trim().toLowerCase();
+        const uStudentCode = String(u.studentCode || '').trim().toLowerCase();
+        const uTeacherCode = String(u.teacherCode || '').trim().toLowerCase();
+        if (uEmail === identLower || (uStudentCode && uStudentCode === identLower) || (uTeacherCode && uTeacherCode === identLower)) {
+            return verifyUserPassword(password, u);
+        }
+        return false;
+    });
+
+    if (matched.length === 0) return null;
+
+    const rankOf = (u: any): number => {
+        const role = String(u.role || '');
+        if (isSuperAdminEmail(u.email) || u.adminRole === 'superadmin' || role === 'superadmin') return 5;
+        if (role === 'admin' || u.adminRole === 'admin') return 4;
+        if (isSchoolAdminRecord(u)) return 3;
+        if (isTeacherRecord(u)) return 2;
+        if (role === 'editor' || u.adminRole === 'editor') return 2;
+        return 1;
+    };
+
+    matched.sort((a, b) => {
+        const diff = rankOf(b) - rankOf(a);
+        if (diff !== 0) return diff;
+        return Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0);
+    });
+
+    return matched[0];
 }
 
 function isSuperAdminEmail(email: unknown): boolean {
@@ -62,12 +110,15 @@ function publicUser(u: any) {
 
     const isTeacher = isTeacherRecord(u);
     const isSchoolAdmin = isSchoolAdminRecord(u);
+    const isParent = u.role === 'parent' || u.accountType === 'parent';
 
     let role = u.role || (u.accountType === 'ges-promo' ? 'ges-promo' : 'student');
     if (isTeacher) {
         role = 'teacher';
     } else if (isSchoolAdmin) {
         role = 'school_admin';
+    } else if (isParent) {
+        role = 'parent';
     } else if (isSuper) {
         role = 'superadmin';
     } else if (adminRole === 'admin') {
@@ -76,7 +127,15 @@ function publicUser(u: any) {
         role = 'editor';
     }
 
-    const accountType = isTeacher ? 'teacher' : (isSchoolAdmin ? 'school_admin' : (u.accountType === 'ges-promo' ? 'ges-promo' : 'student'));
+    const accountType = isTeacher
+        ? 'teacher'
+        : isSchoolAdmin
+        ? 'school_admin'
+        : isParent
+        ? 'parent'
+        : u.accountType === 'ges-promo'
+        ? 'ges-promo'
+        : 'student';
 
     return {
         id: u.id as string,
@@ -96,6 +155,7 @@ function publicUser(u: any) {
         gradeLevel: ((u.gradeLevel === 'ADMIN' || u.gradeLevel === 'admin') ? 8 : (u.gradeLevel ?? 4)) as Level,
         assignedSubjects: Array.isArray(u.assignedSubjects) ? u.assignedSubjects : [],
         assignedLevels: Array.isArray(u.assignedLevels) ? u.assignedLevels : [],
+        linkedStudentIds: Array.isArray(u.linkedStudentIds) ? u.linkedStudentIds : [],
         region: (u.region || '') as string,
         promotionRank: (u.promotionRank || '') as string,
         gender: (u.gender || '') as string,
@@ -1464,7 +1524,7 @@ export const handler = router({
             const studentIdentifier = String(b.studentIdentifier || b.studentName || b.name || '').trim().toLowerCase();
             const password = String(b.password || '');
 
-            const { items: users } = await db.list('users', { limit: 1000 });
+            const { items: users } = await db.list('users', { limit: 10000 });
             let user: any = null;
 
             if (schoolCode && studentIdentifier) {
@@ -1480,14 +1540,14 @@ export const handler = router({
                 if (!user) {
                     return error(`Student not found for school code ${schoolCode}. Please verify your name or student ID.`, 404);
                 }
-                if (password && password !== 'Student2026#' && !verifyPassword(password, user.passwordHash)) {
+                if (password && password !== 'Student2026#' && !verifyUserPassword(password, user)) {
                     return error('Incorrect password. Default is Student2026#', 401);
                 }
             } else {
-                if (!email || !password) return error('Enter your email/school code and password', 400);
-                user = users.find((u: any) => String(u.email).toLowerCase() === email || String(u.studentCode || '').toLowerCase() === email);
-                if (!user || !verifyPassword(password, user.passwordHash)) {
-                    return error('Invalid email/student ID or password', 401);
+                if (!email || !password) return error('Enter your email and password', 400);
+                user = authenticateUserByIdentifier(users, email, password);
+                if (!user) {
+                    return error('Invalid email or password', 401);
                 }
             }
 
@@ -1495,12 +1555,53 @@ export const handler = router({
                 await db.update('users', user.id, { ...user, passwordPlain: password });
             }
 
+            let school: any = null;
+            if (user.schoolId) {
+                const { items: schools } = await db.list('schools', { limit: 1000 });
+                school = schools.find((s: any) => s.id === user.schoolId) || null;
+            }
+
             const token = crypto.randomBytes(24).toString('hex');
             await db.add('sessions', [{ userId: user.id, token, createdAt: Date.now() }]);
 
             return json({
+                ok: true,
                 token,
                 user: publicUser(user),
+                school,
+            });
+        },
+    ],
+
+    'POST /api/school/login': [
+        async (ctx) => {
+            const b = (ctx.body || {}) as any;
+            const email = String(b.email || '').trim().toLowerCase();
+            const password = String(b.password || '');
+
+            if (!email) return error('Email is required', 400);
+            if (!password) return error('Password is required', 400);
+
+            const { items: users } = await db.list('users', { limit: 10000 });
+            const matchedUser = authenticateUserByIdentifier(users, email, password);
+            if (!matchedUser) {
+                return error('Invalid email or password', 401);
+            }
+
+            let school: any = null;
+            if (matchedUser.schoolId) {
+                const { items: schools } = await db.list('schools', { limit: 1000 });
+                school = schools.find((s: any) => s.id === matchedUser.schoolId) || null;
+            }
+
+            const token = crypto.randomBytes(24).toString('hex');
+            await db.add('sessions', [{ userId: matchedUser.id, token, createdAt: Date.now() }]);
+
+            return json({
+                ok: true,
+                token,
+                user: publicUser(matchedUser),
+                school,
             });
         },
     ],
@@ -3560,6 +3661,18 @@ export const handler = router({
         },
     ],
 
+    'POST /api/admin/questions/bulk-delete': [
+        async (ctx) => {
+            const b = (ctx.body || {}) as any;
+            if (!(await isEditor(b.passcode))) return error('Not authorised', 401);
+            const rawIds = Array.isArray(b.ids) ? b.ids : [];
+            const ids = Array.from(new Set(rawIds.map((id: any) => String(id || '').trim()).filter(Boolean))) as string[];
+            if (ids.length === 0) return error('Select at least one question to delete', 400);
+            await db.delete('questions', ids);
+            return json({ ok: true, deleted: true, deletedCount: ids.length });
+        },
+    ],
+
     'POST /api/admin/questions/:id/delete': [
         async (ctx) => {
             const b = (ctx.body || {}) as any;
@@ -4350,4 +4463,15 @@ MANDATORY PEDAGOGICAL & RESEARCH REQUIREMENTS:
             return json({ ok: true, reply });
         },
     ],
+
+    ...createSchoolHubRoutes({
+        db,
+        json,
+        error,
+        hashPassword,
+        publicUser,
+        getUserByToken,
+        matchesSchool,
+        isSuperAdmin,
+    }),
 });

@@ -420,6 +420,7 @@ function publicUser($u) {
 
     $isTeacher = isTeacherRecord($u);
     $isSchoolAdmin = isSchoolAdminRecord($u);
+    $isParent = (($u['role'] ?? '') === 'parent' || ($u['accountType'] ?? '') === 'parent');
 
     // If teacher, maintain teacher role so school rosters, classes, and teacher views are never lost
     $role = (string)($u['role'] ?? (($u['accountType'] ?? '') === 'ges-promo' ? 'ges-promo' : 'student'));
@@ -427,6 +428,8 @@ function publicUser($u) {
         $role = 'teacher';
     } elseif ($isSchoolAdmin) {
         $role = 'school_admin';
+    } elseif ($isParent) {
+        $role = 'parent';
     } elseif ($isSuper) {
         $role = 'superadmin';
     } elseif ($adminRole === 'admin') {
@@ -435,7 +438,7 @@ function publicUser($u) {
         $role = 'editor';
     }
 
-    $accountType = $isTeacher ? 'teacher' : ($isSchoolAdmin ? 'school_admin' : (($u['accountType'] ?? '') === 'ges-promo' ? 'ges-promo' : 'student'));
+    $accountType = $isTeacher ? 'teacher' : ($isSchoolAdmin ? 'school_admin' : ($isParent ? 'parent' : (($u['accountType'] ?? '') === 'ges-promo' ? 'ges-promo' : 'student')));
 
     return [
         'id' => (string)($u['id'] ?? ''),
@@ -455,6 +458,7 @@ function publicUser($u) {
         'classSection' => (string)($u['classSection'] ?? ''),
         'assignedSubjects' => is_array($u['assignedSubjects'] ?? null) ? $u['assignedSubjects'] : [],
         'assignedLevels' => is_array($u['assignedLevels'] ?? null) ? $u['assignedLevels'] : [],
+        'linkedStudentIds' => is_array($u['linkedStudentIds'] ?? null) ? $u['linkedStudentIds'] : [],
         'region' => (string)($u['region'] ?? ''),
         'promotionRank' => (string)($u['promotionRank'] ?? ''),
         'gender' => (string)($u['gender'] ?? '')
@@ -531,16 +535,67 @@ function isStaff($db, $code) {
 }
 
 function verifyUserPassword($password, $user) {
-    if (!empty($user['passwordPlain']) && $user['passwordPlain'] === $password) {
-        return true;
+    $raw = (string)$password;
+    $trimmed = trim($raw);
+    $candidates = [$raw];
+    if ($trimmed !== '' && $trimmed !== $raw) {
+        $candidates[] = $trimmed;
     }
-    if (!empty($user['passwordHash'])) {
-        $hash = $user['passwordHash'];
-        if (strpos($hash, '$2y$') === 0 || strpos($hash, '$2a$') === 0) {
-            return password_verify($password, $hash);
+
+    foreach ($candidates as $cand) {
+        if (!empty($user['passwordPlain']) && (string)$user['passwordPlain'] === $cand) {
+            return true;
+        }
+        if (!empty($user['passwordHash']) && is_string($user['passwordHash'])) {
+            $hash = $user['passwordHash'];
+            if (password_verify($cand, $hash)) {
+                return true;
+            }
         }
     }
     return false;
+}
+
+function authenticateUserByIdentifier($db, $identifier, $password) {
+    $identLower = strtolower(trim((string)$identifier));
+    if ($identLower === '' || (string)$password === '') {
+        return null;
+    }
+
+    $matched = [];
+    foreach ($db['users'] as $u) {
+        $uEmail = strtolower(trim((string)($u['email'] ?? '')));
+        $uStudentCode = strtolower(trim((string)($u['studentCode'] ?? '')));
+        $uTeacherCode = strtolower(trim((string)($u['teacherCode'] ?? '')));
+        if ($uEmail === $identLower || ($uStudentCode !== '' && $uStudentCode === $identLower) || ($uTeacherCode !== '' && $uTeacherCode === $identLower)) {
+            if (verifyUserPassword($password, $u)) {
+                $matched[] = $u;
+            }
+        }
+    }
+
+    if (empty($matched)) {
+        return null;
+    }
+
+    // If duplicate records exist for the same email and verify with the password,
+    // prefer privileged/staff accounts or the most recently created/updated record.
+    usort($matched, function ($a, $b) {
+        $rank = function ($u) {
+            $role = (string)($u['role'] ?? '');
+            if (isSuperAdminUser($u) || $role === 'superadmin') return 5;
+            if ($role === 'admin' || ($u['adminRole'] ?? '') === 'admin') return 4;
+            if (isSchoolAdminRecord($u)) return 3;
+            if (isTeacherRecord($u)) return 2;
+            if ($role === 'editor' || ($u['adminRole'] ?? '') === 'editor') return 2;
+            return 1;
+        };
+        $diff = $rank($b) - $rank($a);
+        if ($diff !== 0) return $diff;
+        return (int)($b['updatedAt'] ?? ($b['createdAt'] ?? 0)) - (int)($a['updatedAt'] ?? ($a['createdAt'] ?? 0));
+    });
+
+    return $matched[0];
 }
 
 // -------------------------------------------------------------
@@ -1506,17 +1561,22 @@ if ($route === 'auth/login' && $method === 'POST') {
             errorOut('Incorrect password. Default password is Student2026#', 401);
         }
     } else {
-        if ($email === '' || $password === '') errorOut('Enter your email/school code and password', 400);
+        if ($email === '' || $password === '') errorOut('Enter your email and password', 400);
 
-        foreach ($db['users'] as $u) {
-            if (strtolower(trim((string)($u['email'] ?? ''))) === $email || strtolower(trim((string)($u['studentCode'] ?? ''))) === $email) {
-                $found = $u;
+        $found = authenticateUserByIdentifier($db, $email, $password);
+        if (!$found) {
+            errorOut('Invalid email or password', 401);
+        }
+    }
+
+    $school = null;
+    $sId = (string)($found['schoolId'] ?? '');
+    if ($sId !== '' && !empty($db['schools'])) {
+        foreach ($db['schools'] as $s) {
+            if (($s['id'] ?? '') === $sId) {
+                $school = $s;
                 break;
             }
-        }
-
-        if (!$found || !verifyUserPassword($password, $found)) {
-            errorOut('Invalid email or password', 401);
         }
     }
 
@@ -1530,8 +1590,10 @@ if ($route === 'auth/login' && $method === 'POST') {
     saveDb($db);
 
     jsonOut([
+        'ok' => true,
         'token' => $token,
-        'user' => publicUser($found)
+        'user' => publicUser($found),
+        'school' => $school
     ]);
 }
 
@@ -1933,6 +1995,35 @@ if (preg_match('#^admin/questions/([^/]+)/update$#', $route, $m) && $method === 
         errorOut('Server database write failed: Please ensure data/db.json has write permissions.', 500);
     }
     jsonOut(['ok' => true, 'question' => $q]);
+}
+
+// Admin Bulk Delete Questions
+if ($route === 'admin/questions/bulk-delete' && $method === 'POST') {
+    $b = getJsonBody();
+    if (!isEditor($db, $b['passcode'] ?? null)) errorOut('Not authorised', 401);
+    $ids = $b['ids'] ?? [];
+    if (!is_array($ids) || count($ids) === 0) {
+        errorOut('Select at least one question to delete', 400);
+    }
+    $idMap = [];
+    foreach ($ids as $rawId) {
+        $sid = trim((string)$rawId);
+        if ($sid !== '') $idMap[$sid] = true;
+    }
+    if (empty($idMap)) {
+        errorOut('No valid question IDs provided', 400);
+    }
+    $beforeCount = count($db['questions']);
+    $db['questions'] = array_values(array_filter($db['questions'], function($q) use ($idMap) {
+        $qid = (string)($q['id'] ?? '');
+        return !isset($idMap[$qid]);
+    }));
+    $deletedCount = $beforeCount - count($db['questions']);
+    $saved = saveDb($db);
+    if (!$saved) {
+        errorOut('Server database write failed: Please ensure data/db.json has write permissions.', 500);
+    }
+    jsonOut(['ok' => true, 'deleted' => true, 'deletedCount' => $deletedCount]);
 }
 
 // Admin Delete Question
@@ -3615,6 +3706,7 @@ if ($route === 'school/register' && $method === 'POST') {
     $name = trim((string)($b['schoolName'] ?? ''));
     $code = strtoupper(trim((string)($b['schoolCode'] ?? '')));
     $region = trim((string)($b['region'] ?? ''));
+    $district = trim((string)($b['district'] ?? ''));
     $town = trim((string)($b['town'] ?? ''));
     $category = trim((string)($b['category'] ?? 'Combined'));
     $adminName = trim((string)($b['adminName'] ?? 'Head of School'));
@@ -3657,6 +3749,7 @@ if ($route === 'school/register' && $method === 'POST') {
         'name' => $name,
         'code' => $code,
         'region' => $region,
+        'district' => $district,
         'town' => $town,
         'category' => $category,
         'adminEmail' => $email,
@@ -3698,7 +3791,7 @@ if ($route === 'school/register' && $method === 'POST') {
     ], 201);
 }
 
-// School & Teacher Login
+// School & Teacher Login (Unified flexible login — routes any valid user to their right portal)
 if ($route === 'school/login' && $method === 'POST') {
     $b = getJsonBody();
     $email = strtolower(trim((string)($b['email'] ?? '')));
@@ -3707,39 +3800,9 @@ if ($route === 'school/login' && $method === 'POST') {
     if ($email === '') errorOut('Email is required', 400);
     if ($password === '') errorOut('Password is required', 400);
 
-    $matchedUser = null;
-    foreach ($db['users'] as $u) {
-        if (strtolower(trim((string)($u['email'] ?? ''))) === $email) {
-            $matchedUser = $u;
-            break;
-        }
-    }
-
+    $matchedUser = authenticateUserByIdentifier($db, $email, $password);
     if (!$matchedUser) {
-        errorOut('No account found with this email. Please check your credentials.', 401);
-    }
-
-    $valid = false;
-    if (!empty($matchedUser['passwordHash']) && password_verify($password, $matchedUser['passwordHash'])) {
-        $valid = true;
-    } elseif (isset($matchedUser['passwordPlain']) && $matchedUser['passwordPlain'] === $password) {
-        $valid = true;
-    }
-
-    if (!$valid) {
-        errorOut('Incorrect password. Please try again.', 401);
-    }
-
-    $role = (string)($matchedUser['role'] ?? '');
-    $isTeacher = isTeacherRecord($matchedUser);
-    $isSchoolAdmin = isSchoolAdminRecord($matchedUser);
-    $isPrivileged = in_array($role, ['school_admin', 'teacher', 'admin', 'superadmin', 'editor'], true)
-        || !empty($matchedUser['adminRole'])
-        || $isTeacher
-        || $isSchoolAdmin;
-
-    if (!$isPrivileged) {
-        errorOut('This account is registered as a regular student. Please sign in via the Student Portal.', 403);
+        errorOut('Invalid email or password', 401);
     }
 
     $school = null;
@@ -4990,6 +5053,805 @@ if ($route === 'student/assigned-quizzes' && $method === 'POST') {
     }
 
     jsonOut(['ok' => true, 'assignedQuizzes' => $list]);
+}
+
+// -------------------------------------------------------------
+// Super Admin Special Lesson Notes (Grade + Subject + Active Term)
+// -------------------------------------------------------------
+function normalizeLessonTerm($term) {
+    $s = strtolower(trim((string)$term));
+    if ($s === '2' || $s === 'term 2' || $s === 'second term' || $s === 'term2') return 'Term 2';
+    if ($s === '3' || $s === 'term 3' || $s === 'third term' || $s === 'term3') return 'Term 3';
+    return 'Term 1';
+}
+
+function normalizeLessonLevelKey($lvl) {
+    $s = strtoupper(trim((string)$lvl));
+    if (preg_match('/^(?:BASIC\s*|B\s*)?([4-9])$/', $s, $m)) return $m[1];
+    if (preg_match('/^SHS\s*([1-3])$/', $s, $m)) return 'SHS ' . $m[1];
+    return $s;
+}
+
+function getTeacherActiveTermPhp($db, $user) {
+    $sId = (string)($user['schoolId'] ?? '');
+    $sCode = strtoupper(trim((string)($user['schoolCode'] ?? '')));
+    foreach (($db['schools'] ?? []) as $s) {
+        if (($sId !== '' && ($s['id'] ?? '') === $sId) || ($sCode !== '' && strtoupper(trim((string)($s['code'] ?? ''))) === $sCode)) {
+            return normalizeLessonTerm($s['activeTerm'] ?? 'Term 1');
+        }
+    }
+    return 'Term 1';
+}
+
+if ($route === 'schoolhub/special-lessons/list' && $method === 'POST') {
+    $b = getJsonBody();
+    $authKey = $b['token'] ?? ($b['passcode'] ?? null);
+    $u = getUserByToken($db, $authKey);
+    $isSuper = isSuperAdmin($db, $authKey) || ($u && isSuperAdminUser($u));
+    if (!$isSuper && !$u) errorOut('Not signed in', 401);
+
+    $isTeacher = $u && isTeacherRecord($u);
+    if (!$isSuper && !$isTeacher) {
+        jsonOut(['ok' => true, 'notes' => [], 'isSuperAdmin' => false, 'activeTerm' => null]);
+    }
+
+    $notes = is_array($db['schoolhub_special_lessons'] ?? null) ? $db['schoolhub_special_lessons'] : [];
+    $activeTerm = null;
+    if (!$isSuper && $u) {
+        $activeTerm = getTeacherActiveTermPhp($db, $u);
+        $tSubjs = array_map(function($s) { return strtolower(trim((string)$s)); }, is_array($u['assignedSubjects'] ?? null) ? $u['assignedSubjects'] : []);
+        $tLvls = array_map('normalizeLessonLevelKey', is_array($u['assignedLevels'] ?? null) ? $u['assignedLevels'] : []);
+        $notes = array_values(array_filter($notes, function($n) use ($tSubjs, $tLvls, $activeTerm) {
+            return in_array(strtolower(trim((string)($n['subject'] ?? ''))), $tSubjs, true)
+                && in_array(normalizeLessonLevelKey($n['gradeLevel'] ?? ''), $tLvls, true)
+                && normalizeLessonTerm($n['term'] ?? 'Term 1') === $activeTerm;
+        }));
+    }
+
+    usort($notes, function($a, $c) { return (int)($c['updatedAt'] ?? ($c['createdAt'] ?? 0)) - (int)($a['updatedAt'] ?? ($a['createdAt'] ?? 0)); });
+    $termCounts = ['Term 1' => 0, 'Term 2' => 0, 'Term 3' => 0];
+    $safe = [];
+    foreach ($notes as $n) {
+        $tk = normalizeLessonTerm($n['term'] ?? 'Term 1');
+        $termCounts[$tk]++;
+        $safe[] = [
+            'id' => $n['id'] ?? '',
+            'title' => $n['title'] ?? '',
+            'subject' => $n['subject'] ?? '',
+            'gradeLevel' => $n['gradeLevel'] ?? 8,
+            'week' => $n['week'] ?? 'Week 1',
+            'term' => $tk,
+            'academicYear' => $n['academicYear'] ?? '2026/2027',
+            'strand' => $n['strand'] ?? '',
+            'subStrand' => $n['subStrand'] ?? '',
+            'indicator' => $n['indicator'] ?? '',
+            'summary' => $n['summary'] ?? '',
+            'content' => $n['content'] ?? '',
+            'attachmentName' => $n['attachmentName'] ?? '',
+            'fileSize' => $n['fileSize'] ?? 0,
+            'hasPdf' => !empty($n['attachmentDataUrl']),
+            'uploadedBy' => $n['uploadedBy'] ?? 'System Super Admin',
+            'createdAt' => $n['createdAt'] ?? 0,
+            'updatedAt' => $n['updatedAt'] ?? 0,
+        ];
+    }
+
+    jsonOut([
+        'ok' => true,
+        'notes' => $safe,
+        'termCounts' => $termCounts,
+        'activeTerm' => $activeTerm,
+        'isSuperAdmin' => $isSuper,
+        'assignedSubjects' => is_array($u['assignedSubjects'] ?? null) ? $u['assignedSubjects'] : [],
+        'assignedLevels' => is_array($u['assignedLevels'] ?? null) ? $u['assignedLevels'] : [],
+    ]);
+}
+
+if ($route === 'schoolhub/special-lessons/view' && $method === 'GET') {
+    $authKey = trim((string)($_GET['token'] ?? ($_GET['passcode'] ?? '')));
+    $id = trim((string)($_GET['id'] ?? ''));
+    if ($authKey === '' || $id === '') errorOut('Missing token or note ID', 400);
+
+    $u = getUserByToken($db, $authKey);
+    $isSuper = isSuperAdmin($db, $authKey) || ($u && isSuperAdminUser($u));
+    if (!$isSuper && !$u) errorOut('Not signed in', 401);
+    if (!$isSuper && !isTeacherRecord($u)) errorOut('Access denied', 403);
+
+    $found = null;
+    foreach (($db['schoolhub_special_lessons'] ?? []) as $n) {
+        if (($n['id'] ?? '') === $id) { $found = $n; break; }
+    }
+    if (!$found || empty($found['attachmentDataUrl'])) errorOut('PDF material not found', 404);
+
+    if (!$isSuper && $u) {
+        $activeTerm = getTeacherActiveTermPhp($db, $u);
+        $tSubjs = array_map(function($s) { return strtolower(trim((string)$s)); }, is_array($u['assignedSubjects'] ?? null) ? $u['assignedSubjects'] : []);
+        $tLvls = array_map('normalizeLessonLevelKey', is_array($u['assignedLevels'] ?? null) ? $u['assignedLevels'] : []);
+        if (!in_array(strtolower(trim((string)($found['subject'] ?? ''))), $tSubjs, true)
+            || !in_array(normalizeLessonLevelKey($found['gradeLevel'] ?? ''), $tLvls, true)
+            || normalizeLessonTerm($found['term'] ?? 'Term 1') !== $activeTerm) {
+            errorOut('Access denied. This PDF is outside your assigned subject, grade level, or active school term.', 403);
+        }
+    }
+
+    $dataUrl = (string)$found['attachmentDataUrl'];
+    $parts = explode(',', $dataUrl, 2);
+    $bin = base64_decode(count($parts) === 2 ? $parts[1] : $parts[0]);
+    header('Content-Type: application/pdf');
+    header('Content-Disposition: inline');
+    header('Cache-Control: no-store, no-cache, must-revalidate, private');
+    header('X-Content-Type-Options: nosniff');
+    echo $bin;
+    exit;
+}
+
+if ($route === 'schoolhub/special-lessons/save' && $method === 'POST') {
+    $b = getJsonBody();
+    $authKey = $b['token'] ?? ($b['passcode'] ?? null);
+    $u = getUserByToken($db, $authKey);
+    if (!isSuperAdmin($db, $authKey) && !($u && isSuperAdminUser($u))) {
+        errorOut('Access denied. Only System Super Admins can upload Special Lesson Notes.', 403);
+    }
+    $title = trim((string)($b['title'] ?? ''));
+    $subject = trim((string)($b['subject'] ?? ''));
+    $rawLvl = trim((string)($b['gradeLevel'] ?? ''));
+    $attName = trim((string)($b['attachmentName'] ?? ''));
+    $attData = trim((string)($b['attachmentDataUrl'] ?? ''));
+    if ($title === '' || $subject === '' || $rawLvl === '') errorOut('Title, subject, and grade level are required', 400);
+    if ($attData === '') errorOut('Please upload a PDF material file.', 400);
+    if (strpos($attData, 'data:application/pdf') !== 0 && substr(strtolower($attName), -4) !== '.pdf') {
+        errorOut('Only PDF (.pdf) files are allowed.', 400);
+    }
+    $now = round(microtime(true) * 1000);
+    $rec = [
+        'id' => generateUuid(),
+        'title' => $title,
+        'subject' => $subject,
+        'gradeLevel' => ctype_digit($rawLvl) ? (int)$rawLvl : $rawLvl,
+        'week' => trim((string)($b['week'] ?? 'Week 1')),
+        'term' => normalizeLessonTerm($b['term'] ?? 'Term 1'),
+        'academicYear' => trim((string)($b['academicYear'] ?? '2026/2027')),
+        'strand' => trim((string)($b['strand'] ?? '')),
+        'subStrand' => trim((string)($b['subStrand'] ?? '')),
+        'indicator' => trim((string)($b['indicator'] ?? '')),
+        'summary' => trim((string)($b['summary'] ?? '')),
+        'content' => trim((string)($b['content'] ?? '')),
+        'attachmentName' => $attName ?: 'Special_Lesson_Note.pdf',
+        'attachmentDataUrl' => $attData,
+        'fileSize' => (int)($b['fileSize'] ?? 0),
+        'uploadedBy' => $u['name'] ?? 'System Super Admin',
+        'uploadedById' => $u['id'] ?? 'superadmin',
+        'createdAt' => $now,
+        'updatedAt' => $now,
+    ];
+    if (!isset($db['schoolhub_special_lessons']) || !is_array($db['schoolhub_special_lessons'])) {
+        $db['schoolhub_special_lessons'] = [];
+    }
+    $db['schoolhub_special_lessons'][] = $rec;
+    saveDb($db);
+    unset($rec['attachmentDataUrl']);
+    $rec['hasPdf'] = true;
+    jsonOut(['ok' => true, 'note' => $rec], 201);
+}
+
+if ($route === 'schoolhub/special-lessons/update' && $method === 'POST') {
+    $b = getJsonBody();
+    $authKey = $b['token'] ?? ($b['passcode'] ?? null);
+    $u = getUserByToken($db, $authKey);
+    if (!isSuperAdmin($db, $authKey) && !($u && isSuperAdminUser($u))) {
+        errorOut('Access denied. Only System Super Admins can update Special Lesson Notes.', 403);
+    }
+    $id = trim((string)($b['id'] ?? ''));
+    if ($id === '') errorOut('Note ID is required', 400);
+    $updated = null;
+    foreach (($db['schoolhub_special_lessons'] ?? []) as $idx => $n) {
+        if (($n['id'] ?? '') === $id) {
+            $newData = trim((string)($b['attachmentDataUrl'] ?? ''));
+            $newName = trim((string)($b['attachmentName'] ?? ''));
+            $rawLvl = trim((string)($b['gradeLevel'] ?? ($n['gradeLevel'] ?? '8')));
+            $n['title'] = trim((string)($b['title'] ?? $n['title']));
+            $n['subject'] = trim((string)($b['subject'] ?? $n['subject']));
+            $n['gradeLevel'] = ctype_digit($rawLvl) ? (int)$rawLvl : $rawLvl;
+            $n['week'] = trim((string)($b['week'] ?? ($n['week'] ?? 'Week 1')));
+            $n['term'] = normalizeLessonTerm($b['term'] ?? ($n['term'] ?? 'Term 1'));
+            $n['academicYear'] = trim((string)($b['academicYear'] ?? ($n['academicYear'] ?? '2026/2027')));
+            $n['strand'] = trim((string)($b['strand'] ?? ($n['strand'] ?? '')));
+            $n['subStrand'] = trim((string)($b['subStrand'] ?? ($n['subStrand'] ?? '')));
+            $n['indicator'] = trim((string)($b['indicator'] ?? ($n['indicator'] ?? '')));
+            $n['summary'] = trim((string)($b['summary'] ?? ($n['summary'] ?? '')));
+            $n['content'] = trim((string)($b['content'] ?? ($n['content'] ?? '')));
+            if ($newData !== '') {
+                $n['attachmentDataUrl'] = $newData;
+                $n['attachmentName'] = $newName ?: ($n['attachmentName'] ?? 'Special_Lesson_Note.pdf');
+                $n['fileSize'] = (int)($b['fileSize'] ?? 0);
+            }
+            $n['updatedAt'] = round(microtime(true) * 1000);
+            $db['schoolhub_special_lessons'][$idx] = $n;
+            $updated = $n;
+            break;
+        }
+    }
+    if (!$updated) errorOut('Special Lesson Note not found', 404);
+    saveDb($db);
+    $hasPdf = !empty($updated['attachmentDataUrl']);
+    unset($updated['attachmentDataUrl']);
+    $updated['hasPdf'] = $hasPdf;
+    jsonOut(['ok' => true, 'note' => $updated]);
+}
+
+if ($route === 'schoolhub/special-lessons/delete' && $method === 'POST') {
+    $b = getJsonBody();
+    $authKey = $b['token'] ?? ($b['passcode'] ?? null);
+    $u = getUserByToken($db, $authKey);
+    if (!isSuperAdmin($db, $authKey) && !($u && isSuperAdminUser($u))) {
+        errorOut('Access denied. Only System Super Admins can delete Special Lesson Notes.', 403);
+    }
+    $id = trim((string)($b['id'] ?? ''));
+    if ($id === '') errorOut('Note ID is required', 400);
+    $db['schoolhub_special_lessons'] = array_values(array_filter($db['schoolhub_special_lessons'] ?? [], function($n) use ($id) {
+        return ($n['id'] ?? '') !== $id;
+    }));
+    saveDb($db);
+    jsonOut(['ok' => true]);
+}
+
+// -------------------------------------------------------------
+// School Hub SMS Core Routes (PHP Live cPanel Parity)
+// -------------------------------------------------------------
+function getSchoolHubRolePhp($u) {
+    if (!$u || !is_array($u)) return 'student';
+    $r = strtolower((string)($u['role'] ?? ''));
+    $at = strtolower((string)($u['accountType'] ?? ''));
+    $ar = strtolower((string)($u['adminRole'] ?? ''));
+    if (in_array($r, ['school_admin', 'principal', 'admin', 'superadmin'], true) || in_array($at, ['school_admin', 'principal'], true) || in_array($ar, ['superadmin', 'admin'], true) || !empty($u['isSuperAdmin'])) {
+        return 'principal';
+    }
+    if (isTeacherRecord($u)) return 'teacher';
+    if ($r === 'parent' || $at === 'parent') return 'parent';
+    return 'student';
+}
+
+function shScopeUsers($users, $cur) {
+    $sId = (string)($cur['schoolId'] ?? '');
+    $sCode = (string)($cur['schoolCode'] ?? '');
+    $sName = (string)($cur['schoolName'] ?? '');
+    if ($sId === '' && $sCode === '' && $sName === '') return $users;
+    return array_values(array_filter($users, function($u) use ($sId, $sCode, $sName) {
+        return matchesSchool($u, $sId, $sCode, $sName);
+    }));
+}
+
+function shFilterBySchool($items, $cur) {
+    if (!is_array($items)) return [];
+    $sId = (string)($cur['schoolId'] ?? '');
+    $sCode = strtoupper(trim((string)($cur['schoolCode'] ?? '')));
+    if ($sId === '' && $sCode === '') return $items;
+    return array_values(array_filter($items, function($it) use ($sId, $sCode) {
+        return ($sId !== '' && (string)($it['schoolId'] ?? '') === $sId)
+            || ($sCode !== '' && strtoupper(trim((string)($it['schoolCode'] ?? ''))) === $sCode);
+    }));
+}
+
+function shLinkedChildren($parent, $schoolUsers) {
+    $ids = is_array($parent['linkedStudentIds'] ?? null) ? array_map('strval', $parent['linkedStudentIds']) : [];
+    $pe = strtolower(trim((string)($parent['email'] ?? '')));
+    if ($pe !== '') {
+        foreach ($schoolUsers as $u) {
+            if (getSchoolHubRolePhp($u) === 'student' && strtolower(trim((string)($u['guardianEmail'] ?? ''))) === $pe) {
+                $ids[] = (string)$u['id'];
+            }
+        }
+    }
+    return array_values(array_unique($ids));
+}
+
+function shCalcGrade($ca, $exam) {
+    $ca = max(0, min(40, (float)$ca));
+    $exam = max(0, min(60, (float)$exam));
+    $total = round($ca + $exam, 1);
+    $letter = 'F'; $gpa = 0.0; $remark = 'Needs Improvement';
+    if ($total >= 80) { $letter = 'A'; $gpa = 4.0; $remark = 'Excellent'; }
+    elseif ($total >= 70) { $letter = 'B+'; $gpa = 3.5; $remark = 'Very Good'; }
+    elseif ($total >= 60) { $letter = 'B'; $gpa = 3.0; $remark = 'Good'; }
+    elseif ($total >= 50) { $letter = 'C'; $gpa = 2.0; $remark = 'Credit'; }
+    elseif ($total >= 40) { $letter = 'D'; $gpa = 1.0; $remark = 'Pass'; }
+    return ['caScore' => $ca, 'examScore' => $exam, 'total' => $total, 'percent' => $total, 'letter' => $letter, 'gpa' => $gpa, 'remark' => $remark];
+}
+
+function shInvoiceStatus($total, $paid, $dueDate = '') {
+    $total = (float)$total; $paid = (float)$paid;
+    if ($total > 0 && $paid >= $total) return 'Paid';
+    if ($paid > 0 && $paid < $total) return 'Partial';
+    if ($dueDate !== '' && strtotime($dueDate) !== false && strtotime($dueDate) < time()) return 'Overdue';
+    return 'Unpaid';
+}
+
+function shRequireRole($db, $b, $allowed = null) {
+    $u = getUserByToken($db, $b['token'] ?? null);
+    if (!$u) errorOut('Not signed in. Please sign in to School Hub.', 401);
+    $role = getSchoolHubRolePhp($u);
+    if ($allowed !== null && !in_array($role, $allowed, true)) {
+        errorOut('Access denied. Insufficient role permissions.', 403);
+    }
+    return [$u, $role];
+}
+
+if ($route === 'schoolhub/demo-bootstrap' && $method === 'POST') {
+    $now = round(microtime(true) * 1000);
+    $demoCode = 'CMA-2026';
+    $school = null;
+    foreach (($db['schools'] ?? []) as $s) {
+        if (strtoupper((string)($s['code'] ?? '')) === $demoCode) { $school = $s; break; }
+    }
+    if (!$school) {
+        $school = [
+            'id' => 'school-demo-cma', 'name' => 'Codecastic Model Academy', 'code' => $demoCode,
+            'region' => 'Greater Accra', 'district' => 'Accra Metropolitan', 'town' => 'Accra', 'category' => 'Basic',
+            'adminEmail' => 'principal@cma.edu.gh', 'academicYear' => '2026/2027', 'activeTerm' => 'Term 1',
+            'motto' => 'Innovating Today, Transforming Tomorrow', 'phone' => '+233 30 200 1234',
+            'address' => 'Independence Ave, Accra', 'createdAt' => $now
+        ];
+        $db['schools'][] = $school;
+    }
+    $ensureU = function(&$db, $rec) {
+        foreach ($db['users'] as $u) {
+            if (strtolower(trim((string)($u['email'] ?? ''))) === strtolower($rec['email'])) return $u;
+        }
+        $db['users'][] = $rec;
+        return $rec;
+    };
+    $pwHash = password_hash('Demo123#', PASSWORD_BCRYPT);
+    $ensureU($db, ['id' => 'demo-principal-1', 'name' => 'Dr. Kwame Mensah (Principal)', 'email' => 'principal@cma.edu.gh', 'role' => 'school_admin', 'accountType' => 'school_admin', 'schoolId' => $school['id'], 'schoolName' => $school['name'], 'schoolCode' => $school['code'], 'gradeLevel' => 8, 'passwordPlain' => 'Demo123#', 'passwordHash' => $pwHash, 'createdAt' => $now]);
+    $ensureU($db, ['id' => 'demo-teacher-1', 'name' => 'Ms. Abena Osei', 'email' => 'teacher@cma.edu.gh', 'role' => 'teacher', 'accountType' => 'teacher', 'isTeacher' => true, 'teacherCode' => 'CMA-TCH-01', 'schoolId' => $school['id'], 'schoolName' => $school['name'], 'schoolCode' => $school['code'], 'gradeLevel' => 'TEACHER', 'assignedSubjects' => ['Mathematics', 'Computing', 'Science'], 'assignedLevels' => [7, 8, 9], 'classSections' => ['Basic 8A', 'Basic 9A'], 'passwordPlain' => 'Demo123#', 'passwordHash' => $pwHash, 'createdAt' => $now]);
+    $ensureU($db, ['id' => 'demo-student-1', 'name' => 'Kofi Boateng', 'email' => 'student@cma.edu.gh', 'studentCode' => 'CMA-001', 'role' => 'student', 'accountType' => 'student', 'schoolId' => $school['id'], 'schoolName' => $school['name'], 'schoolCode' => $school['code'], 'gradeLevel' => 8, 'classSection' => 'Basic 8A', 'gender' => 'Male', 'guardianName' => 'Mrs. Akosua Boateng', 'guardianEmail' => 'parent@cma.edu.gh', 'guardianPhone' => '0244-300-003', 'passwordPlain' => 'Demo123#', 'passwordHash' => $pwHash, 'createdAt' => $now]);
+    $ensureU($db, ['id' => 'demo-parent-1', 'name' => 'Mrs. Akosua Boateng', 'email' => 'parent@cma.edu.gh', 'role' => 'parent', 'accountType' => 'parent', 'schoolId' => $school['id'], 'schoolName' => $school['name'], 'schoolCode' => $school['code'], 'linkedStudentIds' => ['demo-student-1'], 'gradeLevel' => 8, 'passwordPlain' => 'Demo123#', 'passwordHash' => $pwHash, 'createdAt' => $now]);
+    saveDb($db);
+    jsonOut([
+        'ok' => true, 'school' => $school,
+        'demoAccounts' => [
+            ['role' => 'Principal / School Admin', 'email' => 'principal@cma.edu.gh', 'password' => 'Demo123#'],
+            ['role' => 'Teacher', 'email' => 'teacher@cma.edu.gh', 'password' => 'Demo123#'],
+            ['role' => 'Student', 'email' => 'student@cma.edu.gh', 'password' => 'Demo123#'],
+            ['role' => 'Parent', 'email' => 'parent@cma.edu.gh', 'password' => 'Demo123#'],
+        ]
+    ]);
+}
+
+if ($route === 'schoolhub/dashboard' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user, $hubRole) = shRequireRole($db, $b);
+    $school = null;
+    foreach (($db['schools'] ?? []) as $s) {
+        if ((!empty($user['schoolId']) && ($s['id'] ?? '') === $user['schoolId']) || (!empty($user['schoolCode']) && strtoupper((string)($s['code'] ?? '')) === strtoupper((string)$user['schoolCode']))) {
+            $school = $s; break;
+        }
+    }
+    $schoolUsers = shScopeUsers($db['users'] ?? [], $user);
+    $students = array_values(array_filter($schoolUsers, function($u) { return getSchoolHubRolePhp($u) === 'student'; }));
+    $teachers = array_values(array_filter($schoolUsers, function($u) { return getSchoolHubRolePhp($u) === 'teacher'; }));
+    $parents = array_values(array_filter($schoolUsers, function($u) { return getSchoolHubRolePhp($u) === 'parent'; }));
+    $att = shFilterBySchool($db['schoolhub_attendance'] ?? [], $user);
+    $grades = shFilterBySchool($db['schoolhub_grades'] ?? [], $user);
+    $invoices = shFilterBySchool($db['schoolhub_invoices'] ?? [], $user);
+    $materials = shFilterBySchool($db['schoolhub_materials'] ?? [], $user);
+    $announcements = shFilterBySchool($db['schoolhub_announcements'] ?? [], $user);
+    usort($announcements, function($a, $c) { return (int)($c['createdAt'] ?? 0) - (int)($a['createdAt'] ?? 0); });
+    $today = date('Y-m-d');
+    $todayAtt = array_values(array_filter($att, function($a) use ($today) { return ($a['date'] ?? '') === $today; }));
+    $todayPresent = count(array_filter($todayAtt, function($a) { return in_array($a['status'] ?? '', ['Present', 'Late'], true); }));
+    $attRate = count($todayAtt) > 0 ? round(($todayPresent / count($todayAtt)) * 100) : 100;
+    $totalBilled = array_reduce($invoices, function($s, $i) { return $s + (float)($i['totalAmount'] ?? 0); }, 0.0);
+    $totalCollected = array_reduce($invoices, function($s, $i) { return $s + (float)($i['amountPaid'] ?? 0); }, 0.0);
+    $feeProgress = $totalBilled > 0 ? round(($totalCollected / $totalBilled) * 100) : 0;
+    $notifs = array_values(array_filter($db['schoolhub_notifications'] ?? [], function($n) use ($user) { return ($n['userId'] ?? '') === $user['id']; }));
+    $unreadMsg = count(array_filter($db['schoolhub_messages'] ?? [], function($m) use ($user) { return ($m['recipientId'] ?? '') === $user['id'] && empty($m['read']); }));
+    $metrics = [];
+    if ($hubRole === 'principal') {
+        $metrics = ['totalStudents' => count($students), 'totalTeachers' => count($teachers), 'totalParents' => count($parents), 'attendanceRate' => $attRate, 'todayMarkedCount' => count($todayAtt), 'totalBilled' => $totalBilled, 'totalCollected' => $totalCollected, 'outstandingBalance' => max(0, $totalBilled - $totalCollected), 'feeProgress' => $feeProgress, 'overdueCount' => 0, 'totalMaterials' => count($materials), 'totalGrades' => count($grades)];
+    } elseif ($hubRole === 'teacher') {
+        $metrics = ['studentCount' => count($students), 'attendanceRate' => $attRate, 'todayMarkedCount' => count($todayAtt), 'materialsShared' => count($materials), 'classesScheduled' => count(shFilterBySchool($db['schoolhub_timetable'] ?? [], $user)), 'unreadMessages' => $unreadMsg];
+    } elseif ($hubRole === 'student') {
+        $myAtt = array_values(array_filter($att, function($a) use ($user) { return ($a['studentId'] ?? '') === $user['id']; }));
+        $myPres = count(array_filter($myAtt, function($a) { return in_array($a['status'] ?? '', ['Present', 'Late'], true); }));
+        $myGrd = array_values(array_filter($grades, function($g) use ($user) { return ($g['studentId'] ?? '') === $user['id']; }));
+        $avg = count($myGrd) > 0 ? round(array_reduce($myGrd, function($s, $g) { return $s + (float)($g['total'] ?? 0); }, 0.0) / count($myGrd)) : 0;
+        $gpa = count($myGrd) > 0 ? round(array_reduce($myGrd, function($s, $g) { return $s + (float)($g['gpa'] ?? 0); }, 0.0) / count($myGrd), 2) : 0;
+        $metrics = ['attendanceRate' => count($myAtt) > 0 ? round(($myPres / count($myAtt)) * 100) : 100, 'attendanceDays' => count($myAtt), 'avgScore' => $avg, 'gpa' => $gpa, 'subjectsGraded' => count($myGrd), 'assignmentsCount' => count(array_filter($materials, function($m) { return ($m['type'] ?? '') === 'assignment'; })), 'materialsCount' => count($materials), 'scheduleCount' => count(shFilterBySchool($db['schoolhub_timetable'] ?? [], $user))];
+    } else {
+        $cIds = shLinkedChildren($user, $schoolUsers);
+        $children = [];
+        foreach ($schoolUsers as $ch) {
+            if (!in_array((string)$ch['id'], $cIds, true)) continue;
+            $cAtt = array_values(array_filter($att, function($a) use ($ch) { return ($a['studentId'] ?? '') === $ch['id']; }));
+            $cPres = count(array_filter($cAtt, function($a) { return in_array($a['status'] ?? '', ['Present', 'Late'], true); }));
+            $cGrd = array_values(array_filter($grades, function($g) use ($ch) { return ($g['studentId'] ?? '') === $ch['id']; }));
+            $cInv = array_values(array_filter($invoices, function($i) use ($ch) { return ($i['studentId'] ?? '') === $ch['id']; }));
+            $cB = array_reduce($cInv, function($s, $i) { return $s + (float)($i['totalAmount'] ?? 0); }, 0.0);
+            $cP = array_reduce($cInv, function($s, $i) { return $s + (float)($i['amountPaid'] ?? 0); }, 0.0);
+            $children[] = ['id' => $ch['id'], 'name' => $ch['name'], 'studentCode' => $ch['studentCode'] ?? '', 'gradeLevel' => $ch['gradeLevel'] ?? 8, 'classSection' => $ch['classSection'] ?? '', 'attendanceRate' => count($cAtt) > 0 ? round(($cPres / count($cAtt)) * 100) : 100, 'avgScore' => count($cGrd) > 0 ? round(array_reduce($cGrd, function($s, $g) { return $s + (float)($g['total'] ?? 0); }, 0.0) / count($cGrd)) : 0, 'gpa' => count($cGrd) > 0 ? round(array_reduce($cGrd, function($s, $g) { return $s + (float)($g['gpa'] ?? 0); }, 0.0) / count($cGrd), 2) : 0, 'feeBalance' => max(0, $cB - $cP), 'feeStatus' => $cB == 0 ? 'No Invoice' : ($cP >= $cB ? 'Paid' : ($cP > 0 ? 'Partial' : 'Unpaid'))];
+        }
+        $metrics = ['childrenCount' => count($children), 'children' => $children, 'unreadAlerts' => count(array_filter($notifs, function($n) { return empty($n['read']); })), 'unreadMessages' => $unreadMsg];
+    }
+    jsonOut(['ok' => true, 'hubRole' => $hubRole, 'school' => $school, 'metrics' => $metrics, 'recentAnnouncements' => array_slice($announcements, 0, 5), 'notifications' => array_slice($notifs, 0, 10), 'unreadMessages' => $unreadMsg]);
+}
+
+if ($route === 'schoolhub/settings/save' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user) = shRequireRole($db, $b, ['principal']);
+    $updated = null;
+    foreach (($db['schools'] ?? []) as $idx => $s) {
+        if (($s['id'] ?? '') === ($user['schoolId'] ?? '')) {
+            foreach (['name', 'category', 'academicYear', 'activeTerm', 'motto', 'phone', 'address', 'region', 'district', 'town'] as $k) {
+                if (isset($b[$k])) $s[$k] = trim((string)$b[$k]);
+            }
+            $s['updatedAt'] = round(microtime(true) * 1000);
+            $db['schools'][$idx] = $s;
+            $updated = $s;
+            break;
+        }
+    }
+    if (!$updated) errorOut('School not found', 404);
+    saveDb($db);
+    jsonOut(['ok' => true, 'school' => $updated]);
+}
+
+if ($route === 'schoolhub/sis/list' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user, $hubRole) = shRequireRole($db, $b);
+    $schoolUsers = shScopeUsers($db['users'] ?? [], $user);
+    $fmt = function($u) {
+        return array_merge(publicUser($u), [
+            'phone' => $u['phone'] ?? '', 'dob' => $u['dob'] ?? '', 'admissionDate' => $u['admissionDate'] ?? '',
+            'guardianName' => $u['guardianName'] ?? '', 'guardianEmail' => $u['guardianEmail'] ?? '',
+            'guardianPhone' => $u['guardianPhone'] ?? '', 'medicalNotes' => $u['medicalNotes'] ?? '',
+            'emergencyContact' => $u['emergencyContact'] ?? ''
+        ]);
+    };
+    $teachers = array_map($fmt, array_values(array_filter($schoolUsers, function($u) { return getSchoolHubRolePhp($u) === 'teacher'; })));
+    if ($hubRole === 'student') jsonOut(['ok' => true, 'students' => [$fmt($user)], 'teachers' => $teachers, 'parents' => []]);
+    if ($hubRole === 'parent') {
+        $cIds = shLinkedChildren($user, $schoolUsers);
+        $kids = array_map($fmt, array_values(array_filter($schoolUsers, function($u) use ($cIds) { return in_array((string)$u['id'], $cIds, true); })));
+        jsonOut(['ok' => true, 'students' => $kids, 'teachers' => $teachers, 'parents' => [$fmt($user)]]);
+    }
+    $students = array_map($fmt, array_values(array_filter($schoolUsers, function($u) { return getSchoolHubRolePhp($u) === 'student'; })));
+    $parents = array_map($fmt, array_values(array_filter($schoolUsers, function($u) { return getSchoolHubRolePhp($u) === 'parent'; })));
+    jsonOut(['ok' => true, 'students' => $students, 'teachers' => $teachers, 'parents' => $parents]);
+}
+
+if ($route === 'schoolhub/sis/admit-student' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user) = shRequireRole($db, $b, ['principal']);
+    $name = trim((string)($b['name'] ?? ''));
+    if ($name === '') errorOut('Student full name is required', 400);
+    $sCode = strtoupper(trim((string)($user['schoolCode'] ?? 'SCH')));
+    $sid = generateUuid();
+    $code = trim((string)($b['studentCode'] ?? '')) ?: ($sCode . '-' . str_pad((string)(count(shScopeUsers($db['users'], $user)) + 1), 3, '0', STR_PAD_LEFT));
+    $email = strtolower(trim((string)($b['email'] ?? '')));
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) $email = strtolower(preg_replace('/[^a-z0-9]/', '', $sCode ?: 'sch')) . '.' . substr($sid, 0, 6) . '@student.codecasticgh.com';
+    $pw = trim((string)($b['password'] ?? '')) ?: 'Student2026#';
+    $gLvl = ctype_digit((string)($b['gradeLevel'] ?? '8')) ? (int)$b['gradeLevel'] : (string)($b['gradeLevel'] ?? 'SHS 1');
+    $now = round(microtime(true) * 1000);
+    $rec = [
+        'id' => $sid, 'name' => $name, 'email' => $email, 'studentCode' => $code, 'role' => 'student', 'accountType' => 'student',
+        'schoolId' => $user['schoolId'] ?? '', 'schoolName' => $user['schoolName'] ?? '', 'schoolCode' => $sCode,
+        'gradeLevel' => $gLvl, 'classSection' => trim((string)($b['classSection'] ?? '')) ?: "Basic {$gLvl}A",
+        'gender' => trim((string)($b['gender'] ?? '')), 'dob' => trim((string)($b['dob'] ?? '')),
+        'admissionDate' => trim((string)($b['admissionDate'] ?? date('Y-m-d'))),
+        'guardianName' => trim((string)($b['guardianName'] ?? '')), 'guardianEmail' => strtolower(trim((string)($b['guardianEmail'] ?? ''))),
+        'guardianPhone' => trim((string)($b['guardianPhone'] ?? '')), 'medicalNotes' => trim((string)($b['medicalNotes'] ?? '')),
+        'emergencyContact' => trim((string)($b['emergencyContact'] ?? '')),
+        'passwordPlain' => $pw, 'passwordHash' => password_hash($pw, PASSWORD_BCRYPT), 'createdAt' => $now
+    ];
+    $db['users'][] = $rec;
+    if ($rec['guardianEmail'] !== '' && filter_var($rec['guardianEmail'], FILTER_VALIDATE_EMAIL)) {
+        $foundP = false;
+        foreach ($db['users'] as $i => $u) {
+            if (strtolower(trim((string)($u['email'] ?? ''))) === $rec['guardianEmail']) {
+                $ids = is_array($u['linkedStudentIds'] ?? null) ? $u['linkedStudentIds'] : [];
+                if (!in_array($sid, $ids, true)) $ids[] = $sid;
+                $db['users'][$i]['linkedStudentIds'] = $ids;
+                $foundP = true; break;
+            }
+        }
+        if (!$foundP) {
+            $db['users'][] = [
+                'id' => generateUuid(), 'name' => $rec['guardianName'] ?: "Parent of $name", 'email' => $rec['guardianEmail'],
+                'role' => 'parent', 'accountType' => 'parent', 'schoolId' => $user['schoolId'] ?? '',
+                'schoolName' => $user['schoolName'] ?? '', 'schoolCode' => $sCode, 'phone' => $rec['guardianPhone'],
+                'linkedStudentIds' => [$sid], 'gradeLevel' => 8, 'passwordPlain' => 'Parent2026#',
+                'passwordHash' => password_hash('Parent2026#', PASSWORD_BCRYPT), 'createdAt' => $now
+            ];
+        }
+    }
+    saveDb($db);
+    jsonOut(['ok' => true, 'student' => $rec], 201);
+}
+
+if ($route === 'schoolhub/sis/add-staff' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user) = shRequireRole($db, $b, ['principal']);
+    $name = trim((string)($b['name'] ?? '')); $email = strtolower(trim((string)($b['email'] ?? '')));
+    if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) errorOut('Valid teacher name and email are required', 400);
+    foreach ($db['users'] as $u) { if (strtolower(trim((string)($u['email'] ?? ''))) === $email) errorOut('Account with this email already exists', 409); }
+    $pw = trim((string)($b['password'] ?? '')) ?: 'Teacher2026#';
+    $rec = [
+        'id' => generateUuid(), 'name' => $name, 'email' => $email, 'role' => 'teacher', 'accountType' => 'teacher', 'isTeacher' => true,
+        'teacherCode' => strtoupper((string)($user['schoolCode'] ?? 'SCH')) . '-TCH-' . rand(10, 99),
+        'schoolId' => $user['schoolId'] ?? '', 'schoolName' => $user['schoolName'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '',
+        'gradeLevel' => 'TEACHER', 'phone' => trim((string)($b['phone'] ?? '')),
+        'assignedSubjects' => is_array($b['assignedSubjects'] ?? null) ? $b['assignedSubjects'] : [],
+        'assignedLevels' => is_array($b['assignedLevels'] ?? null) ? $b['assignedLevels'] : [],
+        'passwordPlain' => $pw, 'passwordHash' => password_hash($pw, PASSWORD_BCRYPT), 'createdAt' => round(microtime(true) * 1000)
+    ];
+    $db['users'][] = $rec; saveDb($db);
+    jsonOut(['ok' => true, 'teacher' => publicUser($rec)], 201);
+}
+
+if ($route === 'schoolhub/sis/add-parent' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user) = shRequireRole($db, $b, ['principal']);
+    $name = trim((string)($b['name'] ?? '')); $email = strtolower(trim((string)($b['email'] ?? '')));
+    if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) errorOut('Valid parent name and email are required', 400);
+    foreach ($db['users'] as $u) { if (strtolower(trim((string)($u['email'] ?? ''))) === $email) errorOut('Account with this email already exists', 409); }
+    $pw = trim((string)($b['password'] ?? '')) ?: 'Parent2026#';
+    $rec = [
+        'id' => generateUuid(), 'name' => $name, 'email' => $email, 'role' => 'parent', 'accountType' => 'parent',
+        'schoolId' => $user['schoolId'] ?? '', 'schoolName' => $user['schoolName'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '',
+        'phone' => trim((string)($b['phone'] ?? '')), 'linkedStudentIds' => is_array($b['linkedStudentIds'] ?? null) ? array_map('strval', $b['linkedStudentIds']) : [],
+        'gradeLevel' => 8, 'passwordPlain' => $pw, 'passwordHash' => password_hash($pw, PASSWORD_BCRYPT), 'createdAt' => round(microtime(true) * 1000)
+    ];
+    $db['users'][] = $rec; saveDb($db);
+    jsonOut(['ok' => true, 'parent' => publicUser($rec)], 201);
+}
+
+if ($route === 'schoolhub/attendance/list' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user, $hubRole) = shRequireRole($db, $b);
+    $recs = shFilterBySchool($db['schoolhub_attendance'] ?? [], $user);
+    if ($hubRole === 'student') $recs = array_values(array_filter($recs, function($r) use ($user) { return ($r['studentId'] ?? '') === $user['id']; }));
+    elseif ($hubRole === 'parent') {
+        $cIds = shLinkedChildren($user, shScopeUsers($db['users'], $user));
+        $recs = array_values(array_filter($recs, function($r) use ($cIds) { return in_array((string)($r['studentId'] ?? ''), $cIds, true); }));
+    }
+    usort($recs, function($a, $c) { return strcmp((string)($c['date'] ?? ''), (string)($a['date'] ?? '')); });
+    jsonOut(['ok' => true, 'records' => $recs]);
+}
+
+if ($route === 'schoolhub/attendance/mark' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user) = shRequireRole($db, $b, ['principal', 'teacher']);
+    $date = trim((string)($b['date'] ?? date('Y-m-d'))); $period = trim((string)($b['period'] ?? 'Full Day'));
+    $entries = is_array($b['entries'] ?? null) ? $b['entries'] : [];
+    if (!isset($db['schoolhub_attendance'])) $db['schoolhub_attendance'] = [];
+    if (!isset($db['schoolhub_notifications'])) $db['schoolhub_notifications'] = [];
+    $schoolUsers = shScopeUsers($db['users'], $user);
+    $parents = array_values(array_filter($schoolUsers, function($u) { return getSchoolHubRolePhp($u) === 'parent'; }));
+    $now = round(microtime(true) * 1000); $savedCount = 0; $notifs = 0;
+    foreach ($entries as $e) {
+        $sid = trim((string)($e['studentId'] ?? '')); $st = in_array($e['status'] ?? '', ['Present', 'Absent', 'Late', 'Excused'], true) ? $e['status'] : 'Present';
+        $note = trim((string)($e['note'] ?? ''));
+        $stu = null; foreach ($schoolUsers as $su) { if ($su['id'] === $sid) { $stu = $su; break; } }
+        if (!$stu) continue;
+        $rec = ['id' => generateUuid(), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'date' => $date, 'period' => $period, 'studentId' => $sid, 'studentName' => $stu['name'], 'classSection' => $stu['classSection'] ?? '', 'gradeLevel' => $stu['gradeLevel'] ?? 8, 'status' => $st, 'note' => $note, 'markedBy' => $user['id'], 'markedByName' => $user['name'], 'createdAt' => $now, 'updatedAt' => $now];
+        $updated = false;
+        foreach ($db['schoolhub_attendance'] as $i => $ex) {
+            if (($ex['studentId'] ?? '') === $sid && ($ex['date'] ?? '') === $date && ($ex['period'] ?? '') === $period) {
+                $rec['id'] = $ex['id']; $db['schoolhub_attendance'][$i] = $rec; $updated = true; break;
+            }
+        }
+        if (!$updated) $db['schoolhub_attendance'][] = $rec;
+        $savedCount++;
+        if ($st === 'Absent' || $st === 'Late') {
+            foreach ($parents as $p) {
+                if (in_array($sid, shLinkedChildren($p, $schoolUsers), true)) {
+                    $db['schoolhub_notifications'][] = ['id' => generateUuid(), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'userId' => $p['id'], 'type' => 'attendance', 'title' => "Attendance Alert: {$stu['name']} marked $st", 'message' => "{$stu['name']} was marked $st on $date ($period) by {$user['name']}.", 'read' => false, 'createdAt' => $now];
+                    $notifs++;
+                }
+            }
+        }
+    }
+    saveDb($db);
+    jsonOut(['ok' => true, 'savedCount' => $savedCount, 'notificationsSent' => $notifs]);
+}
+
+if ($route === 'schoolhub/notifications/read' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b);
+    foreach (($db['schoolhub_notifications'] ?? []) as $i => $n) { if (($n['userId'] ?? '') === $user['id']) $db['schoolhub_notifications'][$i]['read'] = true; }
+    saveDb($db); jsonOut(['ok' => true]);
+}
+
+if ($route === 'schoolhub/timetable/list' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b);
+    jsonOut(['ok' => true, 'timetable' => shFilterBySchool($db['schoolhub_timetable'] ?? [], $user)]);
+}
+
+if ($route === 'schoolhub/timetable/save' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b, ['principal', 'teacher']);
+    $rec = ['id' => generateUuid(), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'day' => trim((string)($b['day'] ?? 'Monday')), 'startTime' => trim((string)($b['startTime'] ?? '08:00')), 'endTime' => trim((string)($b['endTime'] ?? '09:00')), 'subject' => trim((string)($b['subject'] ?? '')), 'classSection' => trim((string)($b['classSection'] ?? '')), 'teacherId' => $user['id'], 'teacherName' => $user['name'], 'room' => trim((string)($b['room'] ?? 'Classroom')), 'createdAt' => round(microtime(true) * 1000)];
+    $db['schoolhub_timetable'][] = $rec; saveDb($db); jsonOut(['ok' => true, 'entry' => $rec], 201);
+}
+
+if ($route === 'schoolhub/timetable/delete' && $method === 'POST') {
+    $b = getJsonBody(); shRequireRole($db, $b, ['principal', 'teacher']);
+    $id = (string)($b['id'] ?? '');
+    $db['schoolhub_timetable'] = array_values(array_filter($db['schoolhub_timetable'] ?? [], function($x) use ($id) { return ($x['id'] ?? '') !== $id; }));
+    saveDb($db); jsonOut(['ok' => true]);
+}
+
+if ($route === 'schoolhub/grades/list' && $method === 'POST') {
+    $b = getJsonBody(); list($user, $hubRole) = shRequireRole($db, $b);
+    $list = shFilterBySchool($db['schoolhub_grades'] ?? [], $user);
+    if ($hubRole === 'student') $list = array_values(array_filter($list, function($g) use ($user) { return ($g['studentId'] ?? '') === $user['id']; }));
+    elseif ($hubRole === 'parent') {
+        $cIds = shLinkedChildren($user, shScopeUsers($db['users'], $user));
+        $list = array_values(array_filter($list, function($g) use ($cIds) { return in_array((string)($g['studentId'] ?? ''), $cIds, true); }));
+    }
+    jsonOut(['ok' => true, 'grades' => $list]);
+}
+
+if ($route === 'schoolhub/grades/save' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b, ['principal', 'teacher']);
+    $sid = trim((string)($b['studentId'] ?? '')); $subj = trim((string)($b['subject'] ?? ''));
+    $stu = null; foreach ($db['users'] as $u) { if ($u['id'] === $sid) { $stu = $u; break; } }
+    if (!$stu || $subj === '') errorOut('Student and subject are required', 400);
+    $m = shCalcGrade($b['caScore'] ?? 0, $b['examScore'] ?? 0);
+    $rec = array_merge(['id' => generateUuid(), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'studentId' => $sid, 'studentName' => $stu['name'], 'classSection' => $stu['classSection'] ?? '', 'gradeLevel' => $stu['gradeLevel'] ?? 8, 'subject' => $subj, 'term' => trim((string)($b['term'] ?? 'Term 1')), 'academicYear' => trim((string)($b['academicYear'] ?? '2026/2027')), 'teacherId' => $user['id'], 'teacherName' => $user['name'], 'comment' => trim((string)($b['comment'] ?? '')), 'updatedAt' => round(microtime(true) * 1000)], $m);
+    if (!isset($db['schoolhub_grades'])) $db['schoolhub_grades'] = [];
+    $updated = false;
+    foreach ($db['schoolhub_grades'] as $i => $g) {
+        if (($g['studentId'] ?? '') === $sid && ($g['subject'] ?? '') === $subj && ($g['term'] ?? '') === $rec['term']) {
+            $rec['id'] = $g['id']; $db['schoolhub_grades'][$i] = $rec; $updated = true; break;
+        }
+    }
+    if (!$updated) $db['schoolhub_grades'][] = $rec;
+    saveDb($db); jsonOut(['ok' => true, 'grade' => $rec]);
+}
+
+if ($route === 'schoolhub/materials/list' && $method === 'POST') {
+    $b = getJsonBody(); list($user, $hubRole) = shRequireRole($db, $b);
+    $mats = shFilterBySchool($db['schoolhub_materials'] ?? [], $user);
+    $subs = shFilterBySchool($db['schoolhub_submissions'] ?? [], $user);
+    if ($hubRole === 'student') $subs = array_values(array_filter($subs, function($s) use ($user) { return ($s['studentId'] ?? '') === $user['id']; }));
+    jsonOut(['ok' => true, 'materials' => $mats, 'submissions' => $subs]);
+}
+
+if ($route === 'schoolhub/materials/add' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b, ['principal', 'teacher']);
+    $rec = ['id' => generateUuid(), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'type' => ($b['type'] ?? '') === 'assignment' ? 'assignment' : 'material', 'title' => trim((string)($b['title'] ?? '')), 'subject' => trim((string)($b['subject'] ?? '')), 'classSection' => trim((string)($b['classSection'] ?? 'All Classes')), 'description' => trim((string)($b['description'] ?? '')), 'resourceUrl' => trim((string)($b['resourceUrl'] ?? '')), 'dueDate' => trim((string)($b['dueDate'] ?? '')), 'maxScore' => (int)($b['maxScore'] ?? 20), 'authorId' => $user['id'], 'authorName' => $user['name'], 'createdAt' => round(microtime(true) * 1000)];
+    $db['schoolhub_materials'][] = $rec; saveDb($db); jsonOut(['ok' => true, 'material' => $rec], 201);
+}
+
+if ($route === 'schoolhub/assignments/submit' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b, ['student']);
+    $rec = ['id' => generateUuid(), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'assignmentId' => trim((string)($b['assignmentId'] ?? '')), 'studentId' => $user['id'], 'studentName' => $user['name'], 'classSection' => $user['classSection'] ?? '', 'content' => trim((string)($b['content'] ?? '')), 'score' => null, 'feedback' => '', 'submittedAt' => round(microtime(true) * 1000)];
+    $db['schoolhub_submissions'][] = $rec; saveDb($db); jsonOut(['ok' => true, 'submission' => $rec], 201);
+}
+
+if ($route === 'schoolhub/fees/overview' && $method === 'POST') {
+    $b = getJsonBody(); list($user, $hubRole) = shRequireRole($db, $b, ['principal', 'parent', 'student']);
+    $structs = shFilterBySchool($db['schoolhub_fee_structures'] ?? [], $user);
+    $invs = shFilterBySchool($db['schoolhub_invoices'] ?? [], $user);
+    if ($hubRole === 'student') $invs = array_values(array_filter($invs, function($i) use ($user) { return ($i['studentId'] ?? '') === $user['id']; }));
+    elseif ($hubRole === 'parent') {
+        $cIds = shLinkedChildren($user, shScopeUsers($db['users'], $user));
+        $invs = array_values(array_filter($invs, function($i) use ($cIds) { return in_array((string)($i['studentId'] ?? ''), $cIds, true); }));
+    }
+    $tb = 0; $tc = 0; $paidC = 0; $partC = 0; $ovC = 0;
+    foreach ($invs as $k => $inv) {
+        $st = shInvoiceStatus($inv['totalAmount'] ?? 0, $inv['amountPaid'] ?? 0, $inv['dueDate'] ?? '');
+        $invs[$k]['status'] = $st;
+        $invs[$k]['balance'] = max(0, (float)($inv['totalAmount'] ?? 0) - (float)($inv['amountPaid'] ?? 0));
+        $tb += (float)($inv['totalAmount'] ?? 0); $tc += (float)($inv['amountPaid'] ?? 0);
+        if ($st === 'Paid') $paidC++; elseif ($st === 'Partial') $partC++; elseif ($st === 'Overdue') $ovC++;
+    }
+    jsonOut(['ok' => true, 'structures' => $structs, 'invoices' => $invs, 'summary' => ['totalBilled' => $tb, 'totalCollected' => $tc, 'outstanding' => max(0, $tb - $tc), 'paidCount' => $paidC, 'partialCount' => $partC, 'overdueCount' => $ovC]]);
+}
+
+if ($route === 'schoolhub/fees/structures/save' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b, ['principal']);
+    $rec = ['id' => generateUuid(), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'name' => trim((string)($b['name'] ?? '')), 'category' => trim((string)($b['category'] ?? 'Tuition')), 'term' => trim((string)($b['term'] ?? 'Term 1')), 'amount' => (float)($b['amount'] ?? 0), 'currency' => 'GHS', 'createdAt' => round(microtime(true) * 1000)];
+    $db['schoolhub_fee_structures'][] = $rec; saveDb($db); jsonOut(['ok' => true, 'structure' => $rec], 201);
+}
+
+if ($route === 'schoolhub/fees/invoices/generate' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b, ['principal']);
+    $sid = trim((string)($b['studentId'] ?? '')); $items = is_array($b['items'] ?? null) ? $b['items'] : [];
+    $stu = null; foreach ($db['users'] as $u) { if ($u['id'] === $sid) { $stu = $u; break; } }
+    if (!$stu || count($items) === 0) errorOut('Select student and fee items', 400);
+    $tot = array_reduce($items, function($s, $it) { return $s + (float)($it['amount'] ?? 0); }, 0.0);
+    $inv = ['id' => generateUuid(), 'invoiceNumber' => 'INV-' . date('Y') . '-' . rand(100, 999), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'studentId' => $sid, 'studentName' => $stu['name'], 'classSection' => $stu['classSection'] ?? '', 'term' => trim((string)($b['term'] ?? 'Term 1')), 'academicYear' => trim((string)($b['academicYear'] ?? '2026/2027')), 'items' => $items, 'totalAmount' => $tot, 'amountPaid' => 0, 'balance' => $tot, 'status' => shInvoiceStatus($tot, 0, (string)($b['dueDate'] ?? '')), 'dueDate' => trim((string)($b['dueDate'] ?? '')), 'payments' => [], 'createdAt' => round(microtime(true) * 1000)];
+    $db['schoolhub_invoices'][] = $inv; saveDb($db); jsonOut(['ok' => true, 'invoice' => $inv], 201);
+}
+
+if ($route === 'schoolhub/fees/payments/record' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b, ['principal']);
+    $invId = trim((string)($b['invoiceId'] ?? '')); $amt = (float)($b['amount'] ?? 0);
+    $updated = null; $receipt = null;
+    foreach (($db['schoolhub_invoices'] ?? []) as $i => $inv) {
+        if (($inv['id'] ?? '') === $invId) {
+            $receipt = ['id' => generateUuid(), 'receiptNumber' => 'RCP-' . date('Y') . '-' . rand(1000, 9999), 'amount' => $amt, 'method' => trim((string)($b['method'] ?? 'Cash')), 'reference' => trim((string)($b['reference'] ?? '')), 'paidAt' => round(microtime(true) * 1000), 'recordedBy' => $user['name']];
+            $paid = (float)($inv['amountPaid'] ?? 0) + $amt;
+            $inv['amountPaid'] = $paid; $inv['balance'] = max(0, (float)$inv['totalAmount'] - $paid);
+            $inv['status'] = shInvoiceStatus($inv['totalAmount'], $paid, $inv['dueDate'] ?? '');
+            $inv['payments'][] = $receipt; $db['schoolhub_invoices'][$i] = $inv; $updated = $inv; break;
+        }
+    }
+    if (!$updated) errorOut('Invoice not found', 404);
+    saveDb($db); jsonOut(['ok' => true, 'invoice' => $updated, 'receipt' => $receipt]);
+}
+
+if ($route === 'schoolhub/announcements/list' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b);
+    $list = shFilterBySchool($db['schoolhub_announcements'] ?? [], $user);
+    usort($list, function($a, $c) { return (int)($c['createdAt'] ?? 0) - (int)($a['createdAt'] ?? 0); });
+    jsonOut(['ok' => true, 'announcements' => $list]);
+}
+
+if ($route === 'schoolhub/announcements/create' && $method === 'POST') {
+    $b = getJsonBody(); list($user, $hubRole) = shRequireRole($db, $b, ['principal', 'teacher']);
+    $rec = ['id' => generateUuid(), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'title' => trim((string)($b['title'] ?? '')), 'body' => trim((string)($b['body'] ?? '')), 'audience' => trim((string)($b['audience'] ?? 'All')), 'authorId' => $user['id'], 'authorName' => $user['name'], 'authorRole' => $hubRole === 'principal' ? 'Principal' : 'Teacher', 'createdAt' => round(microtime(true) * 1000)];
+    $db['schoolhub_announcements'][] = $rec; saveDb($db); jsonOut(['ok' => true, 'announcement' => $rec], 201);
+}
+
+if ($route === 'schoolhub/messages/list' && $method === 'POST') {
+    $b = getJsonBody(); list($user, $hubRole) = shRequireRole($db, $b, ['principal', 'teacher', 'parent']);
+    $msgs = array_values(array_filter($db['schoolhub_messages'] ?? [], function($m) use ($user) { return ($m['senderId'] ?? '') === $user['id'] || ($m['recipientId'] ?? '') === $user['id']; }));
+    $contacts = [];
+    foreach (shScopeUsers($db['users'], $user) as $u) {
+        if ($u['id'] === $user['id']) continue;
+        $r = getSchoolHubRolePhp($u);
+        if (($hubRole === 'principal' && ($r === 'teacher' || $r === 'parent')) || ($hubRole === 'teacher' && ($r === 'parent' || $r === 'principal')) || ($hubRole === 'parent' && ($r === 'teacher' || $r === 'principal'))) {
+            $contacts[] = ['id' => $u['id'], 'name' => $u['name'], 'email' => $u['email'], 'role' => $r];
+        }
+    }
+    jsonOut(['ok' => true, 'messages' => $msgs, 'contacts' => $contacts]);
+}
+
+if ($route === 'schoolhub/messages/send' && $method === 'POST') {
+    $b = getJsonBody(); list($user, $hubRole) = shRequireRole($db, $b, ['principal', 'teacher', 'parent']);
+    $rid = trim((string)($b['recipientId'] ?? '')); $recip = null;
+    foreach ($db['users'] as $u) { if ($u['id'] === $rid) { $recip = $u; break; } }
+    if (!$recip) errorOut('Recipient not found', 404);
+    $rec = ['id' => generateUuid(), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'senderId' => $user['id'], 'senderName' => $user['name'], 'senderRole' => $hubRole, 'recipientId' => $recip['id'], 'recipientName' => $recip['name'], 'recipientRole' => getSchoolHubRolePhp($recip), 'subject' => trim((string)($b['subject'] ?? 'School Hub Message')), 'body' => trim((string)($b['body'] ?? '')), 'read' => false, 'createdAt' => round(microtime(true) * 1000)];
+    $db['schoolhub_messages'][] = $rec; saveDb($db); jsonOut(['ok' => true, 'message' => $rec], 201);
+}
+
+if ($route === 'schoolhub/lessons/list' && $method === 'POST') {
+    $b = getJsonBody(); list($user, $hubRole) = shRequireRole($db, $b);
+    $list = shFilterBySchool($db['schoolhub_lessons'] ?? [], $user);
+    if ($hubRole === 'student') $list = array_values(array_filter($list, function($l) { return in_array($l['status'] ?? '', ['Approved', 'Published'], true); }));
+    usort($list, function($a, $c) { return (int)($c['updatedAt'] ?? 0) - (int)($a['updatedAt'] ?? 0); });
+    jsonOut(['ok' => true, 'lessons' => $list]);
+}
+
+if ($route === 'schoolhub/lessons/save' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b, ['principal', 'teacher']);
+    $now = round(microtime(true) * 1000);
+    $rec = ['id' => generateUuid(), 'schoolId' => $user['schoolId'] ?? '', 'schoolCode' => $user['schoolCode'] ?? '', 'week' => trim((string)($b['week'] ?? 'Week 1')), 'term' => trim((string)($b['term'] ?? 'Term 1')), 'academicYear' => trim((string)($b['academicYear'] ?? '2026/2027')), 'subject' => trim((string)($b['subject'] ?? '')), 'gradeLevel' => $b['gradeLevel'] ?? 8, 'classSection' => trim((string)($b['classSection'] ?? '')), 'strand' => trim((string)($b['strand'] ?? '')), 'subStrand' => trim((string)($b['subStrand'] ?? '')), 'indicator' => trim((string)($b['indicator'] ?? '')), 'topic' => trim((string)($b['topic'] ?? '')), 'duration' => trim((string)($b['duration'] ?? '60 mins')), 'objectives' => trim((string)($b['objectives'] ?? '')), 'tlms' => trim((string)($b['tlms'] ?? '')), 'activities' => trim((string)($b['activities'] ?? '')), 'assessment' => trim((string)($b['assessment'] ?? '')), 'homework' => trim((string)($b['homework'] ?? '')), 'status' => in_array($b['status'] ?? '', ['Draft', 'Submitted', 'Approved', 'Published'], true) ? $b['status'] : 'Submitted', 'principalRemarks' => '', 'teacherId' => $user['id'], 'teacherName' => $user['name'], 'createdAt' => $now, 'updatedAt' => $now];
+    $db['schoolhub_lessons'][] = $rec; saveDb($db); jsonOut(['ok' => true, 'lesson' => $rec], 201);
+}
+
+if ($route === 'schoolhub/lessons/approve' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b, ['principal']);
+    $id = trim((string)($b['id'] ?? '')); $updated = null;
+    foreach (($db['schoolhub_lessons'] ?? []) as $i => $l) {
+        if (($l['id'] ?? '') === $id) {
+            $l['status'] = ($b['status'] ?? '') === 'Revision Requested' ? 'Revision Requested' : 'Approved';
+            $l['principalRemarks'] = trim((string)($b['principalRemarks'] ?? ''));
+            $l['approvedBy'] = $user['name']; $l['updatedAt'] = round(microtime(true) * 1000);
+            $db['schoolhub_lessons'][$i] = $l; $updated = $l; break;
+        }
+    }
+    if (!$updated) errorOut('Lesson plan not found', 404);
+    saveDb($db); jsonOut(['ok' => true, 'lesson' => $updated]);
+}
+
+if ($route === 'schoolhub/lessons/delete' && $method === 'POST') {
+    $b = getJsonBody(); shRequireRole($db, $b, ['principal', 'teacher']);
+    $id = (string)($b['id'] ?? '');
+    $db['schoolhub_lessons'] = array_values(array_filter($db['schoolhub_lessons'] ?? [], function($x) use ($id) { return ($x['id'] ?? '') !== $id; }));
+    saveDb($db); jsonOut(['ok' => true]);
 }
 
 // Fallback: 404 for unknown API route

@@ -378,6 +378,15 @@ export function router(routes: Record<string, RouteHandler[]>) {
                 }
 
                 res.statusCode = lastResult.status;
+                if ((lastResult as any).rawBuffer) {
+                    const extraHeaders = (lastResult as any).headers || {};
+                    for (const [hk, hv] of Object.entries(extraHeaders)) {
+                        res.setHeader(hk, String(hv));
+                    }
+                    res.setHeader('Content-Type', (lastResult as any).contentType || 'application/octet-stream');
+                    res.end((lastResult as any).rawBuffer);
+                    return;
+                }
                 res.setHeader('Content-Type', 'application/json; charset=utf-8');
                 res.end(JSON.stringify(lastResult.body));
                 return;

@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '../lib/client';
+import { getDistrictsForRegion } from '../lib/ghanaRegions';
 import {
     School,
     UserCheck,
@@ -216,6 +217,7 @@ export function SchoolAuthModal({
     const [schoolName, setSchoolName] = useState('');
     const [schoolCode, setSchoolCode] = useState('');
     const [region, setRegion] = useState('Greater Accra');
+    const [district, setDistrict] = useState(() => getDistrictsForRegion('Greater Accra')[0] || '');
     const [town, setTown] = useState('');
     const [category, setCategory] = useState<'Basic' | 'SHS' | 'Combined'>('Combined');
     const [adminName, setAdminName] = useState('');
@@ -249,6 +251,7 @@ export function SchoolAuthModal({
                 schoolName: schoolName.trim(),
                 schoolCode: schoolCode.trim(),
                 region,
+                district,
                 town: town.trim(),
                 category,
                 adminName: adminName.trim(),
@@ -317,13 +320,15 @@ export function SchoolAuthModal({
                 {mode === 'login' ? (
                     <form onSubmit={handleLogin} className="mt-5 space-y-4">
                         <div>
-                            <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address or Account ID</label>
                             <input
                                 required
-                                type="email"
+                                type="text"
+                                inputMode="email"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
-                                placeholder="teacher@school.edu.gh or head@school.edu.gh"
+                                placeholder="teacher@school.edu.gh, head@school.edu.gh, or student email"
+                                autoComplete="email"
                                 className="input text-sm"
                             />
                         </div>
@@ -335,6 +340,7 @@ export function SchoolAuthModal({
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
                                 placeholder="••••••••"
+                                autoComplete="current-password"
                                 className="input text-sm"
                             />
                         </div>
@@ -347,7 +353,8 @@ export function SchoolAuthModal({
                             Sign In to Portal
                         </button>
                         <p className="text-[11px] text-center text-slate-500 pt-1">
-                            Are you a student? Please use the standard <button type="button" onClick={onClose} className="text-[#364c83] font-semibold underline">Student Sign In</button> on the main screen.
+                            Any registered ExamHub email &amp; password works here — you&apos;ll automatically be taken to your portal. Have a School Join Code?{' '}
+                            <button type="button" onClick={onClose} className="text-[#364c83] font-semibold underline">Use Join Code</button>.
                         </p>
                     </form>
                 ) : (
@@ -395,7 +402,12 @@ export function SchoolAuthModal({
                                 <label className="block text-xs font-semibold text-slate-700 mb-1">Region</label>
                                 <select
                                     value={region}
-                                    onChange={(e) => setRegion(e.target.value)}
+                                    onChange={(e) => {
+                                        const nextReg = e.target.value;
+                                        setRegion(nextReg);
+                                        const dists = getDistrictsForRegion(nextReg);
+                                        setDistrict(dists[0] || '');
+                                    }}
                                     className="input text-sm"
                                 >
                                     {GHANA_REGIONS.map((r) => (
@@ -404,14 +416,27 @@ export function SchoolAuthModal({
                                 </select>
                             </div>
                             <div>
-                                <label className="block text-xs font-semibold text-slate-700 mb-1">Town / City</label>
-                                <input
-                                    value={town}
-                                    onChange={(e) => setTown(e.target.value)}
-                                    placeholder="e.g. Cape Coast, Kumasi, Accra"
+                                <label className="block text-xs font-semibold text-slate-700 mb-1">District / Municipal / Metro</label>
+                                <select
+                                    value={district}
+                                    onChange={(e) => setDistrict(e.target.value)}
                                     className="input text-sm"
-                                />
+                                >
+                                    {getDistrictsForRegion(region).map((d) => (
+                                        <option key={d} value={d}>{d}</option>
+                                    ))}
+                                </select>
                             </div>
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1">Town / City</label>
+                            <input
+                                value={town}
+                                onChange={(e) => setTown(e.target.value)}
+                                placeholder="e.g. Cape Coast, Kumasi, Accra"
+                                className="input text-sm"
+                            />
                         </div>
 
                         <div className="pt-2 border-t border-slate-100">
