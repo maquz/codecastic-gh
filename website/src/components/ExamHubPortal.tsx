@@ -9990,6 +9990,37 @@ function CandidatesAdmin({
         e.target.value = '';
     };
 
+    const handleDownloadFullBackup = async () => {
+        try {
+            const res = await api.post('/api/admin/export-backup', { passcode: code });
+            const blob = new Blob([JSON.stringify(res.data?.backup || {}, null, 2)], { type: 'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `ExamHub_Full_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            flash(true, 'Full database backup downloaded! Keep this file safe.');
+        } catch (e: any) {
+            flash(false, errMsg(e, 'Could not export database backup.'));
+        }
+    };
+
+    const handleCreateServerSnapshot = async () => {
+        setScanningBackups(true);
+        try {
+            const res = await api.post('/api/admin/create-backup', { passcode: code });
+            flash(true, `Server snapshot saved: ${res.data?.file}`);
+            await handleScanBackups();
+        } catch (e: any) {
+            flash(false, errMsg(e, 'Could not create server snapshot.'));
+        } finally {
+            setScanningBackups(false);
+        }
+    };
+
     const handlePromoteCandidate = async (c: CandidateRow, newRole: 'admin' | 'editor' | 'candidate') => {
         setRolePromotingEmail(c.email);
         try {
@@ -10152,6 +10183,22 @@ function CandidatesAdmin({
                             </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={handleDownloadFullBackup}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+                            >
+                                <Download size={12} />
+                                Download Full Backup (.json)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleCreateServerSnapshot}
+                                disabled={scanningBackups}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-50"
+                            >
+                                Save Server Snapshot
+                            </button>
                             <button
                                 type="button"
                                 onClick={handleScanBackups}

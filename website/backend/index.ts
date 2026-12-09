@@ -3873,6 +3873,34 @@ export const handler = router({
         },
     ],
 
+    'POST /api/admin/export-backup': [
+        async (ctx) => {
+            const b = (ctx.body || {}) as any;
+            if (!(await isAdmin(b.passcode))) return error('Not authorised', 401);
+            const dataDir = path.resolve(process.cwd(), 'data');
+            const dbPath = path.join(dataDir, 'db.json');
+            const backup = fs.existsSync(dbPath) ? JSON.parse(fs.readFileSync(dbPath, 'utf-8')) : {};
+            return json({ ok: true, exportedAt: Date.now(), backup });
+        },
+    ],
+
+    'POST /api/admin/create-backup': [
+        async (ctx) => {
+            const b = (ctx.body || {}) as any;
+            if (!(await isAdmin(b.passcode))) return error('Not authorised', 401);
+            const dataDir = path.resolve(process.cwd(), 'data');
+            const dbPath = path.join(dataDir, 'db.json');
+            const backupDir = path.join(dataDir, 'backups');
+            if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            const fileName = `manual-backup-${stamp}.json`;
+            if (fs.existsSync(dbPath)) {
+                fs.copyFileSync(dbPath, path.join(backupDir, fileName));
+            }
+            return json({ ok: true, file: fileName });
+        },
+    ],
+
     'POST /api/admin/recover-backups': [
         async (ctx) => {
             const b = (ctx.body || {}) as any;

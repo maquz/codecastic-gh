@@ -18711,6 +18711,32 @@ var handler = router({
       });
     }
   ],
+  "POST /api/admin/export-backup": [
+    async (ctx) => {
+      const b = ctx.body || {};
+      if (!await isAdmin(b.passcode)) return error("Not authorised", 401);
+      const dataDir = path4.resolve(process.cwd(), "data");
+      const dbPath = path4.join(dataDir, "db.json");
+      const backup = fs6.existsSync(dbPath) ? JSON.parse(fs6.readFileSync(dbPath, "utf-8")) : {};
+      return json({ ok: true, exportedAt: Date.now(), backup });
+    }
+  ],
+  "POST /api/admin/create-backup": [
+    async (ctx) => {
+      const b = ctx.body || {};
+      if (!await isAdmin(b.passcode)) return error("Not authorised", 401);
+      const dataDir = path4.resolve(process.cwd(), "data");
+      const dbPath = path4.join(dataDir, "db.json");
+      const backupDir = path4.join(dataDir, "backups");
+      if (!fs6.existsSync(backupDir)) fs6.mkdirSync(backupDir, { recursive: true });
+      const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const fileName = `manual-backup-${stamp}.json`;
+      if (fs6.existsSync(dbPath)) {
+        fs6.copyFileSync(dbPath, path4.join(backupDir, fileName));
+      }
+      return json({ ok: true, file: fileName });
+    }
+  ],
   "POST /api/admin/recover-backups": [
     async (ctx) => {
       const b = ctx.body || {};

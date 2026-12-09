@@ -264,16 +264,32 @@ function saveDb($data, $makeBackup = true) {
             }
         }
 
-        // Automatic rolling daily backup to protect candidate records permanently
+        // Automatic rolling daily backup + latest snapshot to protect records permanently
         if ($makeBackup) {
             $backupDir = $dataDir . '/backups';
             if (!file_exists($backupDir)) {
                 @mkdir($backupDir, 0777, true);
             }
             $todayBackup = $backupDir . '/db-backup-' . date('Y-m-d') . '.json';
-            if (!file_exists($todayBackup)) {
+            $newUsersCount = is_array($data['users'] ?? null) ? count($data['users']) : 0;
+            $newResultsCount = is_array($data['results'] ?? null) ? count($data['results']) : 0;
+            $shouldWriteToday = !file_exists($todayBackup);
+            if (!$shouldWriteToday) {
+                $prev = @json_decode(@file_get_contents($todayBackup), true);
+                $prevUsers = is_array($prev['users'] ?? null) ? count($prev['users']) : 0;
+                $prevResults = is_array($prev['results'] ?? null) ? count($prev['results']) : 0;
+                if ($newUsersCount >= $prevUsers && $newResultsCount >= $prevResults) {
+                    $shouldWriteToday = true;
+                }
+            }
+            if ($shouldWriteToday) {
                 @copy($dbFile, $todayBackup);
             }
+            $latestBackup = $backupDir . '/db-latest.json';
+            if (file_exists($latestBackup)) {
+                @copy($latestBackup, $backupDir . '/db-prev.json');
+            }
+            @copy($dbFile, $latestBackup);
         }
     }
 
@@ -2941,18 +2957,47 @@ if ($route === 'admin/restore-database' && $method === 'POST') {
     ]);
 }
 
-// Admin Server Storage Scanner (Searches for any other candidate backups on the server)
-function getBackupSearchDirectories() {
+// Admin Server Storage Scanner (Recursively searches for any backups on the server)
+function collectBackupFilesRecursive($rootDir, $maxDepth = 3, $depth = 0, &$out = [], &$visited = []) {
+    if ($depth > $maxDepth || !is_dir($rootDir)) return;
+    $real = @realpath($rootDir) ?: $rootDir;
+    if (isset($visited[$real])) return;
+    $visited[$real] = true;
+
+    $skipDirs = ['node_modules', '.git', 'vendor', 'dist', 'assets', 'cache', 'logs', 'mail', 'ssl', 'etc'];
+    $files = @scandir($rootDir);
+    if (!$files) return;
+    foreach ($files as $f) {
+        if ($f === '.' || $f === '..') continue;
+        $fullPath = $rootDir . '/' . $f;
+        if (is_dir($fullPath)) {
+            if (!in_array(strtolower($f), $skipDirs, true)) {
+                collectBackupFilesRecursive($fullPath, $maxDepth, $depth + 1, $out, $visited);
+            }
+        } elseif (is_file($fullPath) && (substr($f, -5) === '.json' || substr($f, -4) === '.bak')) {
+            if (in_array($f, ['package.json', 'package-lock.json', 'tsconfig.json', 'composer.json'], true)) continue;
+            $out[] = $fullPath;
+        }
+    }
+}
+
+function getAllCandidateBackupPaths() {
     global $dataDir;
-    return [
-        $dataDir . '/backups',
-        $dataDir,
-        __DIR__,
-        dirname(__DIR__),
-        dirname(__DIR__) . '/.trash',
-        dirname(__DIR__) . '/repositories/codecastic-gh/website/data',
-        dirname(__DIR__) . '/repositories/codecastic-gh/website/data/backups',
+    $searchRoots = [
+        [$dataDir . '/backups', 3],
+        [$dataDir, 2],
+        [dirname(__DIR__) . '/.trash', 4],
+        [dirname(__DIR__) . '/repositories', 4],
+        [dirname(__DIR__) . '/backups', 3],
+        [__DIR__, 2],
+        [dirname(__DIR__), 1],
     ];
+    $paths = [];
+    $visited = [];
+    foreach ($searchRoots as [$root, $maxD]) {
+        collectBackupFilesRecursive($root, $maxD, 0, $paths, $visited);
+    }
+    return array_values(array_unique($paths));
 }
 
 if ($route === 'admin/scan-server' && $method === 'POST') {
@@ -2960,41 +3005,34 @@ if ($route === 'admin/scan-server' && $method === 'POST') {
     if (!isAdmin($db, $b['passcode'] ?? null)) errorOut('Not authorised', 401);
 
     $foundFiles = [];
-    $searchDirs = getBackupSearchDirectories();
+    $paths = getAllCandidateBackupPaths();
 
-    foreach ($searchDirs as $dir) {
-        if (!is_dir($dir)) continue;
-        $files = @scandir($dir);
-        if (!$files) continue;
-        foreach ($files as $f) {
-            if ($f === '.' || $f === '..') continue;
-            $fullPath = $dir . '/' . $f;
-            if (is_file($fullPath) && (substr($f, -5) === '.json' || substr($f, -4) === '.bak')) {
-                $size = @filesize($fullPath) ?: 0;
-                $mtime = @filemtime($fullPath) ?: 0;
-                $raw = @file_get_contents($fullPath);
-                $parsed = $raw ? json_decode($raw, true) : null;
-                $isDbShape = is_array($parsed) && (isset($parsed['users']) || isset($parsed['results']) || isset($parsed['questions']));
-                $foundFiles[] = [
-                    'path' => $fullPath,
-                    'file' => $f,
-                    'size' => $size,
-                    'modifiedAt' => $mtime * 1000,
-                    'isDbShape' => $isDbShape,
-                    'usersCount' => is_array($parsed['users'] ?? null) ? count($parsed['users']) : 0,
-                    'resultsCount' => is_array($parsed['results'] ?? null) ? count($parsed['results']) : 0,
-                    'questionsCount' => is_array($parsed['questions'] ?? null) ? count($parsed['questions']) : 0,
-                    'schoolsCount' => is_array($parsed['schools'] ?? null) ? count($parsed['schools']) : 0,
-                ];
-            }
-        }
+    foreach ($paths as $fullPath) {
+        $f = basename($fullPath);
+        $size = @filesize($fullPath) ?: 0;
+        if ($size <= 10 || $size > 50 * 1024 * 1024) continue;
+        $mtime = @filemtime($fullPath) ?: 0;
+        $raw = @file_get_contents($fullPath);
+        $parsed = $raw ? json_decode($raw, true) : null;
+        $isDbShape = is_array($parsed) && (isset($parsed['users']) || isset($parsed['results']) || isset($parsed['questions']) || isset($parsed['schools']));
+        if (!$isDbShape && $f !== 'db.json') continue;
+        $foundFiles[] = [
+            'path' => $fullPath,
+            'file' => $f,
+            'size' => $size,
+            'modifiedAt' => $mtime * 1000,
+            'isDbShape' => $isDbShape,
+            'usersCount' => is_array($parsed['users'] ?? null) ? count($parsed['users']) : 0,
+            'resultsCount' => is_array($parsed['results'] ?? null) ? count($parsed['results']) : 0,
+            'questionsCount' => is_array($parsed['questions'] ?? null) ? count($parsed['questions']) : 0,
+            'schoolsCount' => is_array($parsed['schools'] ?? null) ? count($parsed['schools']) : 0,
+        ];
     }
 
     usort($foundFiles, function($a, $c) { return ($c['modifiedAt'] ?? 0) - ($a['modifiedAt'] ?? 0); });
 
     jsonOut([
         'ok' => true,
-        'scannedDirectories' => $searchDirs,
         'foundFiles' => $foundFiles,
         'currentCounts' => [
             'users' => count($db['users'] ?? []),
@@ -3006,6 +3044,30 @@ if ($route === 'admin/scan-server' && $method === 'POST') {
     ]);
 }
 
+// Admin Export Full Database Snapshot (.json)
+if ($route === 'admin/export-backup' && $method === 'POST') {
+    $b = getJsonBody();
+    if (!isAdmin($db, $b['passcode'] ?? null)) errorOut('Not authorised', 401);
+    jsonOut([
+        'ok' => true,
+        'exportedAt' => round(microtime(true) * 1000),
+        'backup' => $db
+    ]);
+}
+
+// Admin Create Named Manual Snapshot on Server
+if ($route === 'admin/create-backup' && $method === 'POST') {
+    $b = getJsonBody();
+    if (!isAdmin($db, $b['passcode'] ?? null)) errorOut('Not authorised', 401);
+    $backupDir = $dataDir . '/backups';
+    if (!file_exists($backupDir)) @mkdir($backupDir, 0777, true);
+    $fileName = 'manual-backup-' . date('Y-m-d_H-i-s') . '.json';
+    $target = $backupDir . '/' . $fileName;
+    $ok = @file_put_contents($target, json_encode($db, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) !== false;
+    if (!$ok) errorOut('Could not write backup file to server.', 500);
+    jsonOut(['ok' => true, 'file' => $fileName, 'path' => $target]);
+}
+
 // Admin Recover & Merge Omitted Data from Server Backups (or uploaded backup JSON)
 if ($route === 'admin/recover-backups' && $method === 'POST') {
     $b = getJsonBody();
@@ -3015,21 +3077,14 @@ if ($route === 'admin/recover-backups' && $method === 'POST') {
     if (!empty($b['backupData']) && is_array($b['backupData'])) {
         $sources[] = ['label' => 'Uploaded Backup JSON', 'data' => $b['backupData']];
     } else {
-        $searchDirs = getBackupSearchDirectories();
-        foreach ($searchDirs as $dir) {
-            if (!is_dir($dir)) continue;
-            $files = @scandir($dir);
-            if (!$files) continue;
-            foreach ($files as $f) {
-                if ($f === '.' || $f === '..' || $f === 'db.json') continue;
-                $fullPath = $dir . '/' . $f;
-                if (is_file($fullPath) && (substr($f, -5) === '.json' || substr($f, -4) === '.bak')) {
-                    $raw = @file_get_contents($fullPath);
-                    $parsed = $raw ? json_decode($raw, true) : null;
-                    if (is_array($parsed) && (isset($parsed['users']) || isset($parsed['results']) || isset($parsed['questions']) || isset($parsed['schools']))) {
-                        $sources[] = ['label' => $f, 'data' => $parsed];
-                    }
-                }
+        $paths = getAllCandidateBackupPaths();
+        foreach ($paths as $fullPath) {
+            $f = basename($fullPath);
+            if (realpath($fullPath) === realpath($dbFile)) continue;
+            $raw = @file_get_contents($fullPath);
+            $parsed = $raw ? json_decode($raw, true) : null;
+            if (is_array($parsed) && (isset($parsed['users']) || isset($parsed['results']) || isset($parsed['questions']) || isset($parsed['schools']))) {
+                $sources[] = ['label' => $f, 'data' => $parsed];
             }
         }
     }

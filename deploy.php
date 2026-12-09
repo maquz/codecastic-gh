@@ -35,6 +35,12 @@ if ($signature && $secret) {
 $output = [];
 $return_code = 0;
 
+// 0. Always snapshot live database before deploying
+if (file_exists("{$deploy_dir}/data/db.json")) {
+    @mkdir("{$deploy_dir}/data/backups", 0777, true);
+    @copy("{$deploy_dir}/data/db.json", "{$deploy_dir}/data/backups/pre-deploy-" . date('Y-m-d_H-i-s') . ".json");
+}
+
 // 1. Pull latest commits from GitHub
 exec("cd {$repo_dir} && git checkout main 2>&1 && git pull origin main 2>&1", $output, $return_code);
 
@@ -58,9 +64,9 @@ if (file_exists("{$repo_dir}/website/api.php")) {
 if (file_exists("{$repo_dir}/website/package.json")) {
     exec("cp {$repo_dir}/website/package.json {$deploy_dir}/package.json 2>&1", $output);
 }
-if (file_exists("{$repo_dir}/website/data")) {
+if (file_exists("{$repo_dir}/website/data/seed.json")) {
     @mkdir("{$deploy_dir}/data", 0755, true);
-    exec("cp -r {$repo_dir}/website/data/* {$deploy_dir}/data/ 2>&1", $output);
+    exec("cp {$repo_dir}/website/data/seed.json {$deploy_dir}/data/seed.json 2>&1", $output);
 }
 
 // 3. Restart Node.js application via Phusion Passenger restart hook
