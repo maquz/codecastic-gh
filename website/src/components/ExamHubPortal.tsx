@@ -9931,6 +9931,64 @@ function CandidatesAdmin({
     const [refreshing, setRefreshing] = useState(false);
     const [activeCard, setActiveCard] = useState<CardKey | null>(null);
     const [rolePromotingEmail, setRolePromotingEmail] = useState<string | null>(null);
+    const [showRecoveryPanel, setShowRecoveryPanel] = useState(false);
+    const [scanningBackups, setScanningBackups] = useState(false);
+    const [recoveringBackups, setRecoveringBackups] = useState(false);
+    const [scanResult, setScanResult] = useState<{
+        foundFiles: { path: string; file: string; size: number; modifiedAt: number; isDbShape: boolean; usersCount: number; resultsCount: number; questionsCount: number; schoolsCount: number }[];
+        currentCounts?: { users: number; results: number; questions: number; subjects: number; schools: number };
+    } | null>(null);
+
+    const handleScanBackups = async () => {
+        setScanningBackups(true);
+        try {
+            const res = await api.post('/api/admin/scan-server', { passcode: code });
+            setScanResult(res.data);
+            setShowRecoveryPanel(true);
+            flash(true, `Scanned server storage: found ${res.data?.foundFiles?.length || 0} JSON/backup file(s).`);
+        } catch (e: any) {
+            flash(false, errMsg(e, 'Could not scan server backups.'));
+        } finally {
+            setScanningBackups(false);
+        }
+    };
+
+    const handleRecoverAllBackups = async (backupData?: any) => {
+        setRecoveringBackups(true);
+        try {
+            const res = await api.post('/api/admin/recover-backups', {
+                passcode: code,
+                ...(backupData ? { backupData } : {}),
+            });
+            const r = res.data?.recovered || {};
+            flash(
+                true,
+                `Recovery complete! Restored ${r.users || 0} users, ${r.results || 0} exam results, ${r.questions || 0} questions, ${r.subjects || 0} subjects, ${r.schools || 0} schools.`
+            );
+            await reload();
+            await handleScanBackups();
+        } catch (e: any) {
+            flash(false, errMsg(e, 'Could not recover backup data.'));
+        } finally {
+            setRecoveringBackups(false);
+        }
+    };
+
+    const handleUploadBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+            try {
+                const parsed = JSON.parse(String(reader.result || '{}'));
+                await handleRecoverAllBackups(parsed);
+            } catch {
+                flash(false, 'Invalid JSON backup file.');
+            }
+        };
+        reader.readAsText(file);
+        e.target.value = '';
+    };
 
     const handlePromoteCandidate = async (c: CandidateRow, newRole: 'admin' | 'editor' | 'candidate') => {
         setRolePromotingEmail(c.email);
@@ -10059,16 +10117,101 @@ function CandidatesAdmin({
                         Click on any metric card below to reveal detailed candidate breakdowns, score distributions, and performance logs.
                     </p>
                 </div>
-                <button
-                    type="button"
-                    onClick={handleRefresh}
-                    disabled={refreshing}
-                    className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-50"
-                >
-                    <RotateCcw size={13} className={refreshing ? 'animate-spin text-[#364c83]' : ''} />
-                    Refresh Monitoring
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => (scanResult ? setShowRecoveryPanel((v) => !v) : handleScanBackups())}
+                        disabled={scanningBackups}
+                        className="flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 shadow-sm transition hover:bg-amber-100 disabled:opacity-50"
+                    >
+                        {scanningBackups ? <Loader2 size={13} className="animate-spin" /> : <Database size={13} />}
+                        {showRecoveryPanel ? 'Hide Recovery Tool' : 'Recover Omitted Data'}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleRefresh}
+                        disabled={refreshing}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-50"
+                    >
+                        <RotateCcw size={13} className={refreshing ? 'animate-spin text-[#364c83]' : ''} />
+                        Refresh Monitoring
+                    </button>
+                </div>
             </div>
+
+            {showRecoveryPanel && (
+                <div className="rounded-2xl border border-amber-300 bg-amber-50/60 p-5 shadow-xs space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <h3 className="text-sm font-extrabold text-amber-950 flex items-center gap-1.5">
+                                <Database size={15} className="text-amber-700" />
+                                Database Backup Scanner &amp; Omitted Record Recovery
+                            </h3>
+                            <p className="text-xs text-amber-900/80 mt-0.5">
+                                Scans daily rolling backups (<code className="bg-white/80 px-1 rounded">data/backups/</code>), <code className="bg-white/80 px-1 rounded">seed.json</code>, and server storage to restore any omitted users, exam results, questions, or schools without overwriting current records.
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={handleScanBackups}
+                                disabled={scanningBackups}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                            >
+                                {scanningBackups ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                                Re-Scan Server
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => handleRecoverAllBackups()}
+                                disabled={recoveringBackups}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#364c83] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#1f2d57] disabled:opacity-50"
+                            >
+                                {recoveringBackups ? <Loader2 size={12} className="animate-spin" /> : <Database size={12} />}
+                                Merge &amp; Recover All Server Backups
+                            </button>
+                            <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-bold text-[#364c83] hover:bg-indigo-50 cursor-pointer">
+                                <Upload size={12} />
+                                Restore From Local .json
+                                <input type="file" accept=".json,application/json" onChange={handleUploadBackupFile} className="hidden" />
+                            </label>
+                        </div>
+                    </div>
+
+                    {scanResult && (
+                        <div className="space-y-2">
+                            {scanResult.currentCounts && (
+                                <div className="flex flex-wrap gap-2 text-[11px] font-bold text-slate-700">
+                                    <span className="rounded-md bg-white px-2.5 py-1 border border-slate-200">Live Users: {scanResult.currentCounts.users}</span>
+                                    <span className="rounded-md bg-white px-2.5 py-1 border border-slate-200">Live Results: {scanResult.currentCounts.results}</span>
+                                    <span className="rounded-md bg-white px-2.5 py-1 border border-slate-200">Live Questions: {scanResult.currentCounts.questions}</span>
+                                    <span className="rounded-md bg-white px-2.5 py-1 border border-slate-200">Live Schools: {scanResult.currentCounts.schools}</span>
+                                </div>
+                            )}
+                            <div className="max-h-56 overflow-y-auto rounded-xl border border-amber-200 bg-white divide-y divide-slate-100 text-xs">
+                                {scanResult.foundFiles.length === 0 ? (
+                                    <div className="p-4 text-center text-slate-500">No backup JSON files found on server.</div>
+                                ) : (
+                                    scanResult.foundFiles.map((f, idx) => (
+                                        <div key={`${f.path}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                                            <div>
+                                                <div className="font-bold text-slate-900">{f.file}</div>
+                                                <div className="text-[10px] text-slate-500 font-mono">{f.path}</div>
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                                <span className="rounded bg-indigo-50 px-2 py-0.5 font-bold text-[#364c83]">Users: {f.usersCount}</span>
+                                                <span className="rounded bg-emerald-50 px-2 py-0.5 font-bold text-emerald-800">Results: {f.resultsCount}</span>
+                                                <span className="rounded bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">Questions: {f.questionsCount}</span>
+                                                <span className="text-slate-400">{Math.round(f.size / 1024)} KB</span>
+                                            </div>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
 
             {/* Responsive, Clickable KPI Metric Overview Cards */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 w-full">

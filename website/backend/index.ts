@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import zlib from 'node:zlib';
 import { router, json, error, db } from './sdk';
 import { sendContactNotification, sendDirectReply } from './mailer';
@@ -164,10 +166,10 @@ function publicUser(u: any) {
 
 async function getUserByToken(token: unknown): Promise<any | null> {
     if (!token || typeof token !== 'string') return null;
-    const { items: sessions } = await db.list('sessions', { limit: 1000 });
+    const { items: sessions } = await db.list('sessions', { limit: 100000 });
     const sess: any = sessions.find((s: any) => s.token === token);
     if (!sess) return null;
-    const { items: users } = await db.list('users', { limit: 1000 });
+    const { items: users } = await db.list('users', { limit: 100000 });
     return users.find((u: any) => u.id === sess.userId) || null;
 }
 
@@ -3697,8 +3699,8 @@ export const handler = router({
             const b = (ctx.body || {}) as any;
             if (!(await isAdmin(b.passcode))) return error('Not authorised', 401);
 
-            const { items: rawUsers } = await db.list('users', { limit: 1000 });
-            const { items: rawResults } = await db.list('results', { limit: 2000 });
+            const { items: rawUsers } = await db.list('users', { limit: 100000 });
+            const { items: rawResults } = await db.list('results', { limit: 100000 });
 
             // Build unified list of candidates from rawUsers and any distinct candidates in rawResults
             const allCandidateUsers: any[] = [...rawUsers];
@@ -3815,6 +3817,144 @@ export const handler = router({
                 overallAverage,
                 passRate,
                 distinctionRate,
+            });
+        },
+    ],
+
+    'POST /api/admin/scan-server': [
+        async (ctx) => {
+            const b = (ctx.body || {}) as any;
+            if (!(await isAdmin(b.passcode))) return error('Not authorised', 401);
+
+            const dataDir = path.resolve(process.cwd(), 'data');
+            const searchDirs = [path.join(dataDir, 'backups'), dataDir];
+            const foundFiles: any[] = [];
+
+            for (const dir of searchDirs) {
+                if (!fs.existsSync(dir)) continue;
+                for (const f of fs.readdirSync(dir)) {
+                    if (!f.endsWith('.json') && !f.endsWith('.bak')) continue;
+                    const fullPath = path.join(dir, f);
+                    try {
+                        const stat = fs.statSync(fullPath);
+                        if (!stat.isFile()) continue;
+                        const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf-8'));
+                        foundFiles.push({
+                            path: fullPath,
+                            file: f,
+                            size: stat.size,
+                            modifiedAt: stat.mtimeMs,
+                            isDbShape: Boolean(parsed && (parsed.users || parsed.results || parsed.questions)),
+                            usersCount: Array.isArray(parsed?.users) ? parsed.users.length : 0,
+                            resultsCount: Array.isArray(parsed?.results) ? parsed.results.length : 0,
+                            questionsCount: Array.isArray(parsed?.questions) ? parsed.questions.length : 0,
+                            schoolsCount: Array.isArray(parsed?.schools) ? parsed.schools.length : 0,
+                        });
+                    } catch {
+                        // ignore invalid json
+                    }
+                }
+            }
+
+            const [{ items: u }, { items: r }, { items: q }, { items: s }, { items: sc }] = await Promise.all([
+                db.list('users', { limit: 100000 }),
+                db.list('results', { limit: 100000 }),
+                db.list('questions', { limit: 100000 }),
+                db.list('subjects', { limit: 1000 }),
+                db.list('schools', { limit: 5000 }),
+            ]);
+
+            return json({
+                ok: true,
+                scannedDirectories: searchDirs,
+                foundFiles: foundFiles.sort((a, c) => (c.modifiedAt || 0) - (a.modifiedAt || 0)),
+                currentCounts: { users: u.length, results: r.length, questions: q.length, subjects: s.length, schools: sc.length },
+            });
+        },
+    ],
+
+    'POST /api/admin/recover-backups': [
+        async (ctx) => {
+            const b = (ctx.body || {}) as any;
+            if (!(await isAdmin(b.passcode))) return error('Not authorised', 401);
+
+            const sources: { label: string; data: any }[] = [];
+            if (b.backupData && typeof b.backupData === 'object') {
+                sources.push({ label: 'Uploaded Backup JSON', data: b.backupData });
+            } else {
+                const dataDir = path.resolve(process.cwd(), 'data');
+                for (const dir of [path.join(dataDir, 'backups'), dataDir]) {
+                    if (!fs.existsSync(dir)) continue;
+                    for (const f of fs.readdirSync(dir)) {
+                        if (f === 'db.json' || (!f.endsWith('.json') && !f.endsWith('.bak'))) continue;
+                        try {
+                            const parsed = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf-8'));
+                            if (parsed && typeof parsed === 'object') sources.push({ label: f, data: parsed });
+                        } catch {
+                            // ignore
+                        }
+                    }
+                }
+            }
+
+            const recovered = { users: 0, results: 0, questions: 0, subjects: 0, schools: 0, other: 0 };
+            const usedSources = Array.from(new Set(sources.map((s) => s.label)));
+
+            const { items: existingUsers } = await db.list('users', { limit: 100000 });
+            const seenUserIds = new Set(existingUsers.map((u: any) => String(u.id || '')));
+            const seenEmails = new Set(existingUsers.map((u: any) => String(u.email || '').trim().toLowerCase()).filter(Boolean));
+            const newUsers: any[] = [];
+            for (const src of sources) {
+                for (const u of (Array.isArray(src.data?.users) ? src.data.users : [])) {
+                    const uid = String(u?.id || '');
+                    const em = String(u?.email || '').trim().toLowerCase();
+                    if ((uid && seenUserIds.has(uid)) || (em && seenEmails.has(em))) continue;
+                    if (uid) seenUserIds.add(uid);
+                    if (em) seenEmails.add(em);
+                    newUsers.push(u);
+                }
+            }
+            if (newUsers.length > 0) {
+                await db.add('users', newUsers);
+                recovered.users = newUsers.length;
+            }
+
+            const mergeCollection = async (col: string) => {
+                const { items: existing } = await db.list(col, { limit: 100000 });
+                const seen = new Set(existing.map((x: any) => String(x.id || '')));
+                const toAdd: any[] = [];
+                for (const src of sources) {
+                    for (const item of (Array.isArray(src.data?.[col]) ? src.data[col] : [])) {
+                        const id = String(item?.id || '');
+                        if (id && seen.has(id)) continue;
+                        if (id) seen.add(id);
+                        toAdd.push(item);
+                    }
+                }
+                if (toAdd.length > 0) await db.add(col, toAdd);
+                return toAdd.length;
+            };
+
+            recovered.results = await mergeCollection('results');
+            recovered.questions = await mergeCollection('questions');
+            recovered.subjects = await mergeCollection('subjects');
+            recovered.schools = await mergeCollection('schools');
+
+            const totalRecovered = Object.values(recovered).reduce((a, c) => a + c, 0);
+            const [{ items: u }, { items: r }, { items: q }, { items: s }, { items: sc }] = await Promise.all([
+                db.list('users', { limit: 100000 }),
+                db.list('results', { limit: 100000 }),
+                db.list('questions', { limit: 100000 }),
+                db.list('subjects', { limit: 1000 }),
+                db.list('schools', { limit: 5000 }),
+            ]);
+
+            return json({
+                ok: true,
+                sourcesScanned: usedSources,
+                recovered,
+                totalRecovered,
+                currentCounts: { users: u.length, results: r.length, questions: q.length, subjects: s.length, schools: sc.length },
             });
         },
     ],

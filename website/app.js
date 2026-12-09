@@ -1,11 +1,13 @@
 // server.ts
 import http2 from "node:http";
-import fs6 from "node:fs";
-import path4 from "node:path";
+import fs7 from "node:fs";
+import path5 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // backend/index.ts
 import crypto10 from "node:crypto";
+import fs6 from "node:fs";
+import path4 from "node:path";
 import zlib2 from "node:zlib";
 
 // backend/sdk.ts
@@ -916,11 +918,11 @@ var Cookies = class {
   getPath(pathname) {
     const pathParts = (pathname || "/").split("/");
     pathParts.pop();
-    const path5 = pathParts.join("/").trim();
-    if (path5.charAt(0) !== "/") {
+    const path6 = pathParts.join("/").trim();
+    if (path6.charAt(0) !== "/") {
       return "/";
     }
-    return path5;
+    return path6;
   }
 };
 var cookies_default = Cookies;
@@ -15555,10 +15557,10 @@ function publicUser(u) {
 }
 async function getUserByToken(token) {
   if (!token || typeof token !== "string") return null;
-  const { items: sessions } = await db.list("sessions", { limit: 1e3 });
+  const { items: sessions } = await db.list("sessions", { limit: 1e5 });
   const sess = sessions.find((s) => s.token === token);
   if (!sess) return null;
-  const { items: users } = await db.list("users", { limit: 1e3 });
+  const { items: users } = await db.list("users", { limit: 1e5 });
   return users.find((u) => u.id === sess.userId) || null;
 }
 async function getInboxCode() {
@@ -18558,8 +18560,8 @@ var handler = router({
     async (ctx) => {
       const b = ctx.body || {};
       if (!await isAdmin(b.passcode)) return error("Not authorised", 401);
-      const { items: rawUsers } = await db.list("users", { limit: 1e3 });
-      const { items: rawResults } = await db.list("results", { limit: 2e3 });
+      const { items: rawUsers } = await db.list("users", { limit: 1e5 });
+      const { items: rawResults } = await db.list("results", { limit: 1e5 });
       const allCandidateUsers = [...rawUsers];
       const seenEmails = new Set(
         rawUsers.map((u) => String(u.email || "").trim().toLowerCase()).filter(Boolean)
@@ -18660,6 +18662,129 @@ var handler = router({
         overallAverage,
         passRate,
         distinctionRate
+      });
+    }
+  ],
+  "POST /api/admin/scan-server": [
+    async (ctx) => {
+      const b = ctx.body || {};
+      if (!await isAdmin(b.passcode)) return error("Not authorised", 401);
+      const dataDir = path4.resolve(process.cwd(), "data");
+      const searchDirs = [path4.join(dataDir, "backups"), dataDir];
+      const foundFiles = [];
+      for (const dir of searchDirs) {
+        if (!fs6.existsSync(dir)) continue;
+        for (const f of fs6.readdirSync(dir)) {
+          if (!f.endsWith(".json") && !f.endsWith(".bak")) continue;
+          const fullPath = path4.join(dir, f);
+          try {
+            const stat = fs6.statSync(fullPath);
+            if (!stat.isFile()) continue;
+            const parsed = JSON.parse(fs6.readFileSync(fullPath, "utf-8"));
+            foundFiles.push({
+              path: fullPath,
+              file: f,
+              size: stat.size,
+              modifiedAt: stat.mtimeMs,
+              isDbShape: Boolean(parsed && (parsed.users || parsed.results || parsed.questions)),
+              usersCount: Array.isArray(parsed?.users) ? parsed.users.length : 0,
+              resultsCount: Array.isArray(parsed?.results) ? parsed.results.length : 0,
+              questionsCount: Array.isArray(parsed?.questions) ? parsed.questions.length : 0,
+              schoolsCount: Array.isArray(parsed?.schools) ? parsed.schools.length : 0
+            });
+          } catch {
+          }
+        }
+      }
+      const [{ items: u }, { items: r }, { items: q2 }, { items: s }, { items: sc }] = await Promise.all([
+        db.list("users", { limit: 1e5 }),
+        db.list("results", { limit: 1e5 }),
+        db.list("questions", { limit: 1e5 }),
+        db.list("subjects", { limit: 1e3 }),
+        db.list("schools", { limit: 5e3 })
+      ]);
+      return json({
+        ok: true,
+        scannedDirectories: searchDirs,
+        foundFiles: foundFiles.sort((a, c) => (c.modifiedAt || 0) - (a.modifiedAt || 0)),
+        currentCounts: { users: u.length, results: r.length, questions: q2.length, subjects: s.length, schools: sc.length }
+      });
+    }
+  ],
+  "POST /api/admin/recover-backups": [
+    async (ctx) => {
+      const b = ctx.body || {};
+      if (!await isAdmin(b.passcode)) return error("Not authorised", 401);
+      const sources = [];
+      if (b.backupData && typeof b.backupData === "object") {
+        sources.push({ label: "Uploaded Backup JSON", data: b.backupData });
+      } else {
+        const dataDir = path4.resolve(process.cwd(), "data");
+        for (const dir of [path4.join(dataDir, "backups"), dataDir]) {
+          if (!fs6.existsSync(dir)) continue;
+          for (const f of fs6.readdirSync(dir)) {
+            if (f === "db.json" || !f.endsWith(".json") && !f.endsWith(".bak")) continue;
+            try {
+              const parsed = JSON.parse(fs6.readFileSync(path4.join(dir, f), "utf-8"));
+              if (parsed && typeof parsed === "object") sources.push({ label: f, data: parsed });
+            } catch {
+            }
+          }
+        }
+      }
+      const recovered = { users: 0, results: 0, questions: 0, subjects: 0, schools: 0, other: 0 };
+      const usedSources = Array.from(new Set(sources.map((s2) => s2.label)));
+      const { items: existingUsers } = await db.list("users", { limit: 1e5 });
+      const seenUserIds = new Set(existingUsers.map((u2) => String(u2.id || "")));
+      const seenEmails = new Set(existingUsers.map((u2) => String(u2.email || "").trim().toLowerCase()).filter(Boolean));
+      const newUsers = [];
+      for (const src of sources) {
+        for (const u2 of Array.isArray(src.data?.users) ? src.data.users : []) {
+          const uid = String(u2?.id || "");
+          const em = String(u2?.email || "").trim().toLowerCase();
+          if (uid && seenUserIds.has(uid) || em && seenEmails.has(em)) continue;
+          if (uid) seenUserIds.add(uid);
+          if (em) seenEmails.add(em);
+          newUsers.push(u2);
+        }
+      }
+      if (newUsers.length > 0) {
+        await db.add("users", newUsers);
+        recovered.users = newUsers.length;
+      }
+      const mergeCollection = async (col) => {
+        const { items: existing } = await db.list(col, { limit: 1e5 });
+        const seen = new Set(existing.map((x) => String(x.id || "")));
+        const toAdd = [];
+        for (const src of sources) {
+          for (const item of Array.isArray(src.data?.[col]) ? src.data[col] : []) {
+            const id = String(item?.id || "");
+            if (id && seen.has(id)) continue;
+            if (id) seen.add(id);
+            toAdd.push(item);
+          }
+        }
+        if (toAdd.length > 0) await db.add(col, toAdd);
+        return toAdd.length;
+      };
+      recovered.results = await mergeCollection("results");
+      recovered.questions = await mergeCollection("questions");
+      recovered.subjects = await mergeCollection("subjects");
+      recovered.schools = await mergeCollection("schools");
+      const totalRecovered = Object.values(recovered).reduce((a, c) => a + c, 0);
+      const [{ items: u }, { items: r }, { items: q2 }, { items: s }, { items: sc }] = await Promise.all([
+        db.list("users", { limit: 1e5 }),
+        db.list("results", { limit: 1e5 }),
+        db.list("questions", { limit: 1e5 }),
+        db.list("subjects", { limit: 1e3 }),
+        db.list("schools", { limit: 5e3 })
+      ]);
+      return json({
+        ok: true,
+        sourcesScanned: usedSources,
+        recovered,
+        totalRecovered,
+        currentCounts: { users: u.length, results: r.length, questions: q2.length, subjects: s.length, schools: sc.length }
       });
     }
   ],
@@ -19235,8 +19360,8 @@ MANDATORY PEDAGOGICAL & RESEARCH REQUIREMENTS:
 
 // server.ts
 var __filename = fileURLToPath(import.meta.url);
-var __dirname = path4.dirname(__filename);
-var DIST_DIR = path4.resolve(__dirname, "dist");
+var __dirname = path5.dirname(__filename);
+var DIST_DIR = path5.resolve(__dirname, "dist");
 var MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -19263,7 +19388,7 @@ function serveStatic(req, res) {
   }
   const parsedUrl = new URL(req.url || "/", "http://localhost");
   let pathname = decodeURIComponent(parsedUrl.pathname);
-  let filePath = path4.join(DIST_DIR, pathname);
+  let filePath = path5.join(DIST_DIR, pathname);
   if (!filePath.startsWith(DIST_DIR)) {
     res.statusCode = 403;
     res.end("Forbidden");
@@ -19271,27 +19396,27 @@ function serveStatic(req, res) {
   }
   let stat = null;
   try {
-    if (fs6.existsSync(filePath)) {
-      stat = fs6.statSync(filePath);
+    if (fs7.existsSync(filePath)) {
+      stat = fs7.statSync(filePath);
       if (stat.isDirectory()) {
-        filePath = path4.join(filePath, "index.html");
-        stat = fs6.existsSync(filePath) ? fs6.statSync(filePath) : null;
+        filePath = path5.join(filePath, "index.html");
+        stat = fs7.existsSync(filePath) ? fs7.statSync(filePath) : null;
       }
     }
   } catch {
     stat = null;
   }
-  if (!stat || !fs6.existsSync(filePath)) {
-    filePath = path4.join(DIST_DIR, "index.html");
+  if (!stat || !fs7.existsSync(filePath)) {
+    filePath = path5.join(DIST_DIR, "index.html");
     try {
-      stat = fs6.statSync(filePath);
+      stat = fs7.statSync(filePath);
     } catch {
       res.statusCode = 404;
       res.end("Application not built yet. Run npm run build.");
       return;
     }
   }
-  const ext = path4.extname(filePath).toLowerCase();
+  const ext = path5.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || "application/octet-stream";
   res.statusCode = 200;
   res.setHeader("Content-Type", contentType);
@@ -19305,7 +19430,7 @@ function serveStatic(req, res) {
     res.end();
     return;
   }
-  const stream = fs6.createReadStream(filePath);
+  const stream = fs7.createReadStream(filePath);
   stream.pipe(res);
 }
 var server = http2.createServer(async (req, res) => {

@@ -52,7 +52,14 @@ function getDb() {
     if (!is_array($data)) {
         $data = [];
     }
-    foreach (['subjects', 'questions', 'settings', 'users', 'sessions', 'results', 'messages', 'schools', 'quiz_assignments'] as $key) {
+    foreach ([
+        'subjects', 'questions', 'settings', 'users', 'sessions', 'results', 'messages',
+        'schools', 'quiz_assignments', 'schoolhub_timetable', 'schoolhub_grades',
+        'schoolhub_attendance', 'schoolhub_fee_structures', 'schoolhub_invoices',
+        'schoolhub_materials', 'schoolhub_submissions', 'schoolhub_announcements',
+        'schoolhub_messages', 'schoolhub_notifications', 'schoolhub_lessons',
+        'schoolhub_special_lessons'
+    ] as $key) {
         if (!isset($data[$key]) || !is_array($data[$key])) {
             $data[$key] = [];
         }
@@ -2557,6 +2564,19 @@ if ($route === 'admin/candidates' && $method === 'POST') {
                 'promotionRank' => ($r['level'] ?? '') === 'GES-PROMO' ? ($r['subjectName'] ?? '') : '',
                 'createdAt' => $r['createdAt'] ?? round(microtime(true) * 1000)
             ];
+        } elseif ($em === '' && $id !== '' && !isset($seenIds[$id])) {
+            $seenIds[$id] = true;
+            $allCandidates[] = [
+                'id' => $id,
+                'name' => $r['studentName'] ?: 'Candidate',
+                'email' => '',
+                'accountType' => ($r['level'] ?? '') === 'GES-PROMO' ? 'ges-promo' : 'student',
+                'gradeLevel' => ($r['level'] ?? '') === 'GES-PROMO' ? 'GES-PROMO' : ($r['level'] ?? 4),
+                'schoolName' => $r['schoolName'] ?: '',
+                'region' => '',
+                'promotionRank' => ($r['level'] ?? '') === 'GES-PROMO' ? ($r['subjectName'] ?? '') : '',
+                'createdAt' => $r['createdAt'] ?? round(microtime(true) * 1000)
+            ];
         }
     }
 
@@ -2610,6 +2630,7 @@ if ($route === 'admin/candidates' && $method === 'POST') {
             'id' => $u['id'] ?? '',
             'name' => $u['name'] ?? '',
             'email' => $u['email'] ?? '',
+            'role' => $u['role'] ?? ($u['accountType'] ?? 'student'),
             'accountType' => $u['accountType'] ?? 'student',
             'gradeLevel' => $u['gradeLevel'] ?? 4,
             'region' => $u['region'] ?? '',
@@ -2624,6 +2645,7 @@ if ($route === 'admin/candidates' && $method === 'POST') {
             'lastExamAt' => $lastExamAt,
             'lastSubject' => $lastSubject,
             'status' => $status,
+            'performanceStatus' => $status,
             'recentResults' => array_slice($userResults, 0, 5)
         ];
     }
@@ -2920,19 +2942,25 @@ if ($route === 'admin/restore-database' && $method === 'POST') {
 }
 
 // Admin Server Storage Scanner (Searches for any other candidate backups on the server)
+function getBackupSearchDirectories() {
+    global $dataDir;
+    return [
+        $dataDir . '/backups',
+        $dataDir,
+        __DIR__,
+        dirname(__DIR__),
+        dirname(__DIR__) . '/.trash',
+        dirname(__DIR__) . '/repositories/codecastic-gh/website/data',
+        dirname(__DIR__) . '/repositories/codecastic-gh/website/data/backups',
+    ];
+}
+
 if ($route === 'admin/scan-server' && $method === 'POST') {
     $b = getJsonBody();
     if (!isAdmin($db, $b['passcode'] ?? null)) errorOut('Not authorised', 401);
 
     $foundFiles = [];
-    $searchDirs = [
-        $dataDir,
-        $dataDir . '/backups',
-        __DIR__,
-        dirname(__DIR__),
-        dirname(__DIR__) . '/.trash',
-        dirname(__DIR__) . '/repositories/codecastic-gh/website/data'
-    ];
+    $searchDirs = getBackupSearchDirectories();
 
     foreach ($searchDirs as $dir) {
         if (!is_dir($dir)) continue;
@@ -2942,24 +2970,148 @@ if ($route === 'admin/scan-server' && $method === 'POST') {
             if ($f === '.' || $f === '..') continue;
             $fullPath = $dir . '/' . $f;
             if (is_file($fullPath) && (substr($f, -5) === '.json' || substr($f, -4) === '.bak')) {
-                $size = filesize($fullPath);
-                $raw = @file_get_contents($fullPath, false, null, 0, 50000);
-                $hasCynthia = (strpos($raw, 'cynthia') !== false || strpos($raw, 'Cynthia') !== false);
-                $hasUsers = (strpos($raw, '"users"') !== false);
+                $size = @filesize($fullPath) ?: 0;
+                $mtime = @filemtime($fullPath) ?: 0;
+                $raw = @file_get_contents($fullPath);
+                $parsed = $raw ? json_decode($raw, true) : null;
+                $isDbShape = is_array($parsed) && (isset($parsed['users']) || isset($parsed['results']) || isset($parsed['questions']));
                 $foundFiles[] = [
                     'path' => $fullPath,
                     'file' => $f,
                     'size' => $size,
-                    'hasCynthia' => $hasCynthia,
-                    'hasUsers' => $hasUsers
+                    'modifiedAt' => $mtime * 1000,
+                    'isDbShape' => $isDbShape,
+                    'usersCount' => is_array($parsed['users'] ?? null) ? count($parsed['users']) : 0,
+                    'resultsCount' => is_array($parsed['results'] ?? null) ? count($parsed['results']) : 0,
+                    'questionsCount' => is_array($parsed['questions'] ?? null) ? count($parsed['questions']) : 0,
+                    'schoolsCount' => is_array($parsed['schools'] ?? null) ? count($parsed['schools']) : 0,
                 ];
             }
         }
     }
 
+    usort($foundFiles, function($a, $c) { return ($c['modifiedAt'] ?? 0) - ($a['modifiedAt'] ?? 0); });
+
     jsonOut([
+        'ok' => true,
         'scannedDirectories' => $searchDirs,
-        'foundFiles' => $foundFiles
+        'foundFiles' => $foundFiles,
+        'currentCounts' => [
+            'users' => count($db['users'] ?? []),
+            'results' => count($db['results'] ?? []),
+            'questions' => count($db['questions'] ?? []),
+            'subjects' => count($db['subjects'] ?? []),
+            'schools' => count($db['schools'] ?? []),
+        ]
+    ]);
+}
+
+// Admin Recover & Merge Omitted Data from Server Backups (or uploaded backup JSON)
+if ($route === 'admin/recover-backups' && $method === 'POST') {
+    $b = getJsonBody();
+    if (!isAdmin($db, $b['passcode'] ?? null)) errorOut('Not authorised', 401);
+
+    $sources = [];
+    if (!empty($b['backupData']) && is_array($b['backupData'])) {
+        $sources[] = ['label' => 'Uploaded Backup JSON', 'data' => $b['backupData']];
+    } else {
+        $searchDirs = getBackupSearchDirectories();
+        foreach ($searchDirs as $dir) {
+            if (!is_dir($dir)) continue;
+            $files = @scandir($dir);
+            if (!$files) continue;
+            foreach ($files as $f) {
+                if ($f === '.' || $f === '..' || $f === 'db.json') continue;
+                $fullPath = $dir . '/' . $f;
+                if (is_file($fullPath) && (substr($f, -5) === '.json' || substr($f, -4) === '.bak')) {
+                    $raw = @file_get_contents($fullPath);
+                    $parsed = $raw ? json_decode($raw, true) : null;
+                    if (is_array($parsed) && (isset($parsed['users']) || isset($parsed['results']) || isset($parsed['questions']) || isset($parsed['schools']))) {
+                        $sources[] = ['label' => $f, 'data' => $parsed];
+                    }
+                }
+            }
+        }
+    }
+
+    $recovered = ['users' => 0, 'results' => 0, 'questions' => 0, 'subjects' => 0, 'schools' => 0, 'other' => 0];
+    $usedSources = [];
+
+    $existingUserIds = [];
+    $existingUserEmails = [];
+    foreach (($db['users'] ?? []) as $u) {
+        if (!empty($u['id'])) $existingUserIds[(string)$u['id']] = true;
+        $em = strtolower(trim((string)($u['email'] ?? '')));
+        if ($em !== '') $existingUserEmails[$em] = true;
+    }
+
+    $mergeById = function($key) use (&$db, &$sources, &$recovered) {
+        if (!isset($db[$key]) || !is_array($db[$key])) $db[$key] = [];
+        $seen = [];
+        foreach ($db[$key] as $item) {
+            if (!empty($item['id'])) $seen[(string)$item['id']] = true;
+        }
+        $added = 0;
+        foreach ($sources as $src) {
+            $arr = $src['data'][$key] ?? null;
+            if (!is_array($arr)) continue;
+            foreach ($arr as $item) {
+                if (!is_array($item)) continue;
+                $id = (string)($item['id'] ?? '');
+                if ($id !== '' && isset($seen[$id])) continue;
+                if ($id !== '') $seen[$id] = true;
+                $db[$key][] = $item;
+                $added++;
+            }
+        }
+        return $added;
+    };
+
+    foreach ($sources as $src) {
+        $usedSources[] = $src['label'];
+        $uArr = $src['data']['users'] ?? null;
+        if (is_array($uArr)) {
+            foreach ($uArr as $u) {
+                if (!is_array($u)) continue;
+                $uid = (string)($u['id'] ?? '');
+                $uem = strtolower(trim((string)($u['email'] ?? '')));
+                if (($uid !== '' && isset($existingUserIds[$uid])) || ($uem !== '' && isset($existingUserEmails[$uem]))) {
+                    continue;
+                }
+                if ($uid !== '') $existingUserIds[$uid] = true;
+                if ($uem !== '') $existingUserEmails[$uem] = true;
+                $db['users'][] = $u;
+                $recovered['users']++;
+            }
+        }
+    }
+
+    $recovered['results'] = $mergeById('results');
+    $recovered['questions'] = $mergeById('questions');
+    $recovered['subjects'] = $mergeById('subjects');
+    $recovered['schools'] = $mergeById('schools');
+
+    foreach (['messages', 'quiz_assignments', 'schoolhub_timetable', 'schoolhub_grades', 'schoolhub_attendance', 'schoolhub_fee_structures', 'schoolhub_invoices', 'schoolhub_materials', 'schoolhub_submissions', 'schoolhub_announcements', 'schoolhub_messages', 'schoolhub_notifications', 'schoolhub_lessons', 'schoolhub_special_lessons'] as $extraKey) {
+        $recovered['other'] += $mergeById($extraKey);
+    }
+
+    $totalAdded = array_sum($recovered);
+    if ($totalAdded > 0) {
+        saveDb($db, false);
+    }
+
+    jsonOut([
+        'ok' => true,
+        'sourcesScanned' => array_values(array_unique($usedSources)),
+        'recovered' => $recovered,
+        'totalRecovered' => $totalAdded,
+        'currentCounts' => [
+            'users' => count($db['users'] ?? []),
+            'results' => count($db['results'] ?? []),
+            'questions' => count($db['questions'] ?? []),
+            'subjects' => count($db['subjects'] ?? []),
+            'schools' => count($db['schools'] ?? []),
+        ]
     ]);
 }
 
