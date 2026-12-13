@@ -7548,8 +7548,15 @@ function QuestionsAdmin({
                 fileBase64,
             });
             const count = Number(res.data?.imported || 0);
+            const skipOpts = Number(res.data?.skippedDuplicateOptions || 0);
+            const skipQs = Number(res.data?.skippedDuplicateQuestions || 0);
             await reload();
-            const msg = `Successfully imported ${count} question${count === 1 ? '' : 's'} from "${file.name}" into ${activeSubject.name}.`;
+            const extraParts: string[] = [];
+            if (skipOpts > 0) extraParts.push(`${skipOpts} skipped due to duplicate/blank options`);
+            if (skipQs > 0) extraParts.push(`${skipQs} already existed in bank`);
+            const msg = `Successfully imported ${count} question${count === 1 ? '' : 's'} from "${file.name}" into ${activeSubject.name}.${
+                extraParts.length > 0 ? ` (${extraParts.join('; ')})` : ''
+            }`;
             setBulkNotice({ ok: true, msg });
             flash(true, msg);
         } catch (e2) {

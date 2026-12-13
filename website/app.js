@@ -18451,8 +18451,16 @@ var handler = router({
           400
         );
       }
+      const existingQuestions = await allQuestions();
+      const existingKeys = new Set(
+        existingQuestions.map(
+          (eq) => `${eq.subjectId}|${eq.level}|${String(eq.text || "").trim().toLowerCase().replace(/\s+/g, " ")}`
+        )
+      );
       const now = Date.now();
       const records = [];
+      let skippedDuplicateOptions = 0;
+      let skippedDuplicateQuestions = 0;
       for (let i = 0; i < parsedItems.length; i++) {
         const item = parsedItems[i];
         const targetSubjectId = item.subjectId && isValidSubjectOrRank(item.subjectId) ? item.subjectId : defaultSubjectId;
@@ -18463,9 +18471,20 @@ var handler = router({
         if (targetLevel === null) {
           return error("Choose a valid class level or exam section before uploading.", 400);
         }
-        const rawOpts = Array.isArray(item.options) ? item.options.map(String) : [];
+        const rawOpts = Array.isArray(item.options) ? item.options.map((o) => String(o).trim()) : [];
         while (rawOpts.length < 4) rawOpts.push("");
         const cleanOpts = rawOpts.slice(0, 4);
+        const lowerOpts = cleanOpts.map((o) => o.toLowerCase());
+        if (cleanOpts.some((o) => !o) || new Set(lowerOpts).size < 4) {
+          skippedDuplicateOptions++;
+          continue;
+        }
+        const dupKey = `${targetSubjectId}|${targetLevel}|${item.text.trim().toLowerCase().replace(/\s+/g, " ")}`;
+        if (existingKeys.has(dupKey)) {
+          skippedDuplicateQuestions++;
+          continue;
+        }
+        existingKeys.add(dupKey);
         records.push({
           subjectId: targetSubjectId,
           level: targetLevel,
@@ -18479,10 +18498,12 @@ var handler = router({
           createdAt: now + i
         });
       }
-      const ids = await db.add("questions", records);
+      const ids = records.length > 0 ? await db.add("questions", records) : [];
       return json(
         {
           imported: ids.length,
+          skippedDuplicateOptions,
+          skippedDuplicateQuestions,
           questions: records.map((r, i) => ({ id: ids[i], ...r }))
         },
         201

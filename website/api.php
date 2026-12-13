@@ -2144,7 +2144,7 @@ function parseTableRowsToItems($rows) {
         }
     }
 
-    $qIdx = 0; $aIdx = 1; $bIdx = 2; $cIdx = 3; $dIdx = 4;
+    $qIdx = 0; $optAIdx = 1; $optBIdx = 2; $optCIdx = 3; $optDIdx = 4;
     $ansIdx = 5; $expIdx = 6; $lvlIdx = 7; $yearIdx = -1; $rankIdx = -1; $catIdx = -1;
 
     if ($hasHeader) {
@@ -2153,10 +2153,10 @@ function parseTableRowsToItems($rows) {
             if ($rankIdx === -1 && ($h === 'rank' || strpos($h, 'promotionrank') !== false)) $rankIdx = $i;
             if ($catIdx === -1 && ($h === 'category' || $h === 'topic' || $h === 'domain')) $catIdx = $i;
             if (strpos($h, 'question') !== false || $h === 'text' || $h === 'prompt') $qIdx = $i;
-            if ($h === 'optiona' || $h === 'a' || $h === 'choicea') $aIdx = $i;
-            if ($h === 'optionb' || $h === 'b' || $h === 'choiceb') $bIdx = $i;
-            if ($h === 'optionc' || $h === 'c' || $h === 'choicec') $cIdx = $i;
-            if ($h === 'optiond' || $h === 'd' || $h === 'choiced') $dIdx = $i;
+            if ($h === 'optiona' || $h === 'a' || $h === 'choicea') $optAIdx = $i;
+            if ($h === 'optionb' || $h === 'b' || $h === 'choiceb') $optBIdx = $i;
+            if ($h === 'optionc' || $h === 'c' || $h === 'choicec') $optCIdx = $i;
+            if ($h === 'optiond' || $h === 'd' || $h === 'choiced') $optDIdx = $i;
             if (strpos($h, 'correct') !== false || strpos($h, 'answer') !== false || $h === 'key') $ansIdx = $i;
             if (strpos($h, 'explanation') !== false || strpos($h, 'rationale') !== false || strpos($h, 'note') !== false) $expIdx = $i;
             if (strpos($h, 'level') !== false || strpos($h, 'grade') !== false || strpos($h, 'section') !== false) $lvlIdx = $i;
@@ -2169,16 +2169,16 @@ function parseTableRowsToItems($rows) {
         $row = $rows[$r];
         $text = trim((string)($row[$qIdx] ?? ''));
         if ($text === '') continue;
-        if (strtolower($text) === 'question' && strpos(strtolower($row[$aIdx] ?? ''), 'option') !== false) continue;
+        if (strtolower($text) === 'question' && strpos(strtolower($row[$optAIdx] ?? ''), 'option') !== false) continue;
         $opts = [
-            trim((string)($row[$aIdx] ?? '')),
-            trim((string)($row[$bIdx] ?? '')),
-            trim((string)($row[$cIdx] ?? '')),
-            trim((string)($row[$dIdx] ?? ''))
+            trim((string)($row[$optAIdx] ?? '')),
+            trim((string)($row[$optBIdx] ?? '')),
+            trim((string)($row[$optCIdx] ?? '')),
+            trim((string)($row[$optDIdx] ?? ''))
         ];
         if (in_array('', $opts, true)) continue;
-        $cIdx = resolveCorrectIndex($row[$ansIdx] ?? null, $opts);
-        if ($cIdx < 0 || $cIdx > 3) continue;
+        $correctIdx = resolveCorrectIndex($row[$ansIdx] ?? null, $opts);
+        if ($correctIdx < 0 || $correctIdx > 3) continue;
 
         $exp = ($expIdx >= 0 && isset($row[$expIdx])) ? trim((string)$row[$expIdx]) : '';
         $rawLvl = ($lvlIdx >= 0 && isset($row[$lvlIdx])) ? $row[$lvlIdx] : null;
@@ -2190,7 +2190,7 @@ function parseTableRowsToItems($rows) {
         $out[] = [
             'text' => $text,
             'options' => $opts,
-            'correctIndex' => $cIdx,
+            'correctIndex' => $correctIdx,
             'explanation' => $exp,
             'level' => $rankId ? 'GES-PROMO' : ($rawLvl ? normLevel($rawLvl) : null),
             'subjectId' => $rankId ?: null,
@@ -2410,16 +2410,31 @@ function parseBulkQuestionsPayload($b) {
                         $cells = [];
                         if (preg_match_all('/<c[\s>][\s\S]*?<\/c>/i', $rXml, $cMatches)) {
                             foreach ($cMatches[0] as $cXml) {
-                                $isStr = (strpos($cXml, 't="s"') !== false);
-                                if (preg_match('/<v>([\s\S]*?)<\/v>/i', $cXml, $vMatch)) {
-                                    $val = trim($vMatch[1]);
-                                    $cells[] = $isStr ? ($sharedStrings[(int)$val] ?? '') : $val;
-                                } elseif (preg_match('/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/i', $cXml, $tMatch)) {
-                                    $cells[] = html_entity_decode($tMatch[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                                $colIdx = count($cells);
+                                if (preg_match('/\br="([A-Z]+)\d+"/i', $cXml, $refMatch)) {
+                                    $letters = strtoupper($refMatch[1]);
+                                    $colIdx = 0;
+                                    for ($li = 0; $li < strlen($letters); $li++) {
+                                        $colIdx = $colIdx * 26 + (ord($letters[$li]) - 64);
+                                    }
+                                    $colIdx -= 1;
                                 }
+                                $isStr = (strpos($cXml, 't="s"') !== false);
+                                $isInline = (strpos($cXml, 't="inlineStr"') !== false);
+                                $val = '';
+                                if ($isInline && preg_match_all('/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/i', $cXml, $tMatches)) {
+                                    $val = html_entity_decode(implode('', $tMatches[1]), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                                } elseif (preg_match('/<v>([\s\S]*?)<\/v>/i', $cXml, $vMatch)) {
+                                    $rawV = trim($vMatch[1]);
+                                    $val = $isStr ? ($sharedStrings[(int)$rawV] ?? '') : html_entity_decode($rawV, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                                } elseif (preg_match('/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/i', $cXml, $tMatch)) {
+                                    $val = html_entity_decode($tMatch[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                                }
+                                while (count($cells) <= $colIdx) $cells[] = '';
+                                $cells[$colIdx] = trim((string)$val);
                             }
                         }
-                        if (!empty(array_filter($cells))) $rows[] = $cells;
+                        if (!empty(array_filter($cells, function($c) { return $c !== ''; }))) $rows[] = $cells;
                     }
                 }
                 $zip->close();
@@ -2475,8 +2490,19 @@ if ($route === 'admin/questions/bulk' && $method === 'POST') {
         errorOut('No valid questions found in the uploaded file. Please make sure each question has question text, 4 answer options (A–D), and a correct answer (A, B, C, or D).', 400);
     }
 
+    $existingBankTexts = [];
+    foreach (($db['questions'] ?? []) as $eq) {
+        $normTxt = strtolower(preg_replace('/\s+/', ' ', trim((string)($eq['text'] ?? ''))));
+        if ($normTxt !== '') {
+            $existingBankTexts[$eq['subjectId'] . '|' . $eq['level'] . '|' . $normTxt] = true;
+        }
+    }
+
     $now = round(microtime(true) * 1000);
     $addedRecords = [];
+    $skippedDuplicateOptions = 0;
+    $skippedDuplicateQuestions = 0;
+
     foreach ($parsedItems as $i => $item) {
         $targetSubjectId = (!empty($item['subjectId']) && $isValidSubjectOrRank($item['subjectId']))
             ? $item['subjectId']
@@ -2507,11 +2533,27 @@ if ($route === 'admin/questions/bulk' && $method === 'POST') {
         }
         $cleanOpts = array_slice($cleanOpts, 0, 4);
 
+        // Prevent questions with blank or duplicate options from entering the bank
+        $lowerOpts = array_map('strtolower', $cleanOpts);
+        if (in_array('', $cleanOpts, true) || count(array_unique($lowerOpts)) < 4) {
+            $skippedDuplicateOptions++;
+            continue;
+        }
+
+        $qText = trim((string)$item['text']);
+        $normTxt = strtolower(preg_replace('/\s+/', ' ', $qText));
+        $dupKey = $targetSubjectId . '|' . $targetLevel . '|' . $normTxt;
+        if (isset($existingBankTexts[$dupKey])) {
+            $skippedDuplicateQuestions++;
+            continue;
+        }
+        $existingBankTexts[$dupKey] = true;
+
         $newQ = [
             'id' => generateUuid(),
             'subjectId' => $targetSubjectId,
             'level' => $targetLevel,
-            'text' => trim((string)$item['text']),
+            'text' => $qText,
             'options' => array_values($cleanOpts),
             'correctIndex' => max(0, min(3, (int)$item['correctIndex'])),
             'explanation' => trim((string)($item['explanation'] ?? '')),
@@ -2525,10 +2567,14 @@ if ($route === 'admin/questions/bulk' && $method === 'POST') {
         $addedRecords[] = $newQ;
     }
 
-    saveDb($db);
+    if (count($addedRecords) > 0) {
+        saveDb($db);
+    }
 
     jsonOut([
         'imported' => count($addedRecords),
+        'skippedDuplicateOptions' => $skippedDuplicateOptions,
+        'skippedDuplicateQuestions' => $skippedDuplicateQuestions,
         'questions' => $addedRecords
     ], 201);
 }
