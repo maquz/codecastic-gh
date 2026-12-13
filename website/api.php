@@ -3150,8 +3150,46 @@ if ($route === 'admin/recover-backups' && $method === 'POST') {
         $recovered['other'] += $mergeById($extraKey);
     }
 
+    // Deduplicate merged subjects by name and remap any recovered question subjectIds immediately
+    $cleanSubs = [];
+    $subByName = [];
+    $remapIds = [];
+    foreach (($db['subjects'] ?? []) as $s) {
+        $sid = (string)($s['id'] ?? '');
+        $sname = trim((string)($s['name'] ?? ''));
+        if ($sname === '') continue;
+        $norm = strtolower($sname);
+        if (!isset($subByName[$norm])) {
+            $subByName[$norm] = $sid;
+            $cleanSubs[] = ['id' => $sid, 'name' => $sname];
+        } else {
+            if ($sid !== '' && $sid !== $subByName[$norm]) {
+                $remapIds[$sid] = $subByName[$norm];
+            }
+        }
+    }
+    $db['subjects'] = $cleanSubs;
+
+    $validSubIds = [];
+    foreach ($cleanSubs as $cs) {
+        $validSubIds[$cs['id']] = true;
+    }
+
+    foreach (($db['questions'] ?? []) as &$q) {
+        $qSub = (string)($q['subjectId'] ?? '');
+        if (isset($remapIds[$qSub])) {
+            $q['subjectId'] = $remapIds[$qSub];
+        } elseif (!isset($validSubIds[$qSub]) && !empty($q['subjectName'])) {
+            $sn = strtolower(trim((string)$q['subjectName']));
+            if (isset($subByName[$sn])) {
+                $q['subjectId'] = $subByName[$sn];
+            }
+        }
+    }
+    unset($q);
+
     $totalAdded = array_sum($recovered);
-    if ($totalAdded > 0) {
+    if ($totalAdded > 0 || !empty($remapIds)) {
         saveDb($db, false);
     }
 

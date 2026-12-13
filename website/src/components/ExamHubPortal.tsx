@@ -5702,7 +5702,9 @@ function AdminPanel({
                         code={code}
                         candidates={candidates}
                         stats={candidateStats}
-                        reload={loadCandidates}
+                        reload={async () => {
+                            await Promise.all([loadSubjects(), loadQuestions(), loadResults(), loadCandidates(), loadMessages()]);
+                        }}
                         flash={flash}
                         isSuperAdmin={isSuperAdmin}
                     />
@@ -7885,11 +7887,21 @@ function QuestionsAdmin({
     if (!activeTrack) {
         return (
             <div className="space-y-5">
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <h2 className="text-base font-bold text-slate-900">Select an Exam Category</h2>
-                    <p className="mt-1 text-xs text-slate-500">
-                        Choose an examination category card below to view its subject or promotion rank cards, then open any portal to set and update questions.
-                    </p>
+                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 className="text-base font-bold text-slate-900">Select an Exam Category ({questions.length} total questions)</h2>
+                        <p className="mt-1 text-xs text-slate-500">
+                            Choose an examination category card below to view its subject or promotion rank cards, then open any portal to set and update questions.
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => reload()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                        <RotateCcw size={13} />
+                        Refresh Questions
+                    </button>
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
