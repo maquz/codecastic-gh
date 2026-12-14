@@ -124,13 +124,23 @@ function getDb() {
         $subName = trim((string)($s['name'] ?? ''));
         if ($subName === '') continue;
         $norm = strtolower($subName);
+        $subCats = is_array($s['categories'] ?? null) ? array_values(array_unique(array_map('strval', $s['categories']))) : null;
 
         if (!isset($seenSubNames[$norm])) {
-            $seenSubNames[$norm] = $subId;
-            $cleanSubjects[] = ['id' => $subId, 'name' => $subName];
+            $seenSubNames[$norm] = count($cleanSubjects);
+            $entry = ['id' => $subId, 'name' => $subName];
+            if ($subCats !== null && !empty($subCats)) {
+                $entry['categories'] = $subCats;
+            }
+            $cleanSubjects[] = $entry;
         } else {
             $hasDupes = true;
-            $primaryId = $seenSubNames[$norm];
+            $primaryIdx = $seenSubNames[$norm];
+            $primaryId = $cleanSubjects[$primaryIdx]['id'];
+            if ($subCats !== null && !empty($subCats)) {
+                $existingCats = $cleanSubjects[$primaryIdx]['categories'] ?? [];
+                $cleanSubjects[$primaryIdx]['categories'] = array_values(array_unique(array_merge($existingCats, $subCats)));
+            }
             if ($subId !== $primaryId && $subId !== '') {
                 $idRemap[$subId] = $primaryId;
             }
@@ -1860,28 +1870,65 @@ if ($route === 'admin/login' && $method === 'POST') {
     jsonOut(['ok' => true, 'role' => $role]);
 }
 
-// Admin Subjects - Add
+// Admin Subjects - Add (Category-scoped)
 if ($route === 'admin/subjects' && $method === 'POST') {
     $b = getJsonBody();
     if (!isEditor($db, $b['passcode'] ?? null)) errorOut('Not authorised', 401);
     $name = trim((string)($b['name'] ?? ''));
     if ($name === '') errorOut('Subject name is required', 400);
 
+    $reqCats = [];
+    if (!empty($b['categories']) && is_array($b['categories'])) {
+        $reqCats = array_values(array_unique(array_filter(array_map('trim', array_map('strval', $b['categories'])))));
+    } elseif (!empty($b['category'])) {
+        $reqCats = [trim((string)$b['category'])];
+    }
+
     // Check if subject already exists (case-insensitive)
-    foreach ($db['subjects'] as $existingSub) {
+    foreach ($db['subjects'] as $idx => $existingSub) {
         if (strcasecmp(trim((string)($existingSub['name'] ?? '')), $name) === 0) {
+            if (!empty($reqCats)) {
+                $curCats = is_array($existingSub['categories'] ?? null) ? $existingSub['categories'] : [];
+                $mergedCats = array_values(array_unique(array_merge($curCats, $reqCats)));
+                $db['subjects'][$idx]['categories'] = $mergedCats;
+                saveDb($db);
+                jsonOut($db['subjects'][$idx], 200);
+            }
             jsonOut($existingSub, 200);
         }
     }
 
     $id = generateUuid();
     $sub = ['id' => $id, 'name' => $name];
+    if (!empty($reqCats)) {
+        $sub['categories'] = $reqCats;
+    }
     $db['subjects'][] = $sub;
     $saved = saveDb($db);
     if (!$saved) {
         errorOut('Server database write failed: Please ensure "data/db.json" and "data" folder have write permissions in cPanel File Manager (chmod 666 db.json, chmod 777 data).', 500);
     }
     jsonOut($sub, 201);
+}
+
+// Admin Subjects - Update Categories
+if (preg_match('#^admin/subjects/([^/]+)/categories$#', $route, $m) && $method === 'POST') {
+    $b = getJsonBody();
+    if (!isEditor($db, $b['passcode'] ?? null)) errorOut('Not authorised', 401);
+    $subId = $m[1];
+    $cats = is_array($b['categories'] ?? null) ? array_values(array_unique(array_filter(array_map('strval', $b['categories'])))) : [];
+
+    $updated = null;
+    foreach ($db['subjects'] as $idx => $s) {
+        if (($s['id'] ?? '') === $subId) {
+            $db['subjects'][$idx]['categories'] = $cats;
+            $updated = $db['subjects'][$idx];
+            break;
+        }
+    }
+    if (!$updated) errorOut('Subject not found', 404);
+    saveDb($db);
+    jsonOut(['ok' => true, 'subject' => $updated]);
 }
 
 // Admin Subjects - Delete

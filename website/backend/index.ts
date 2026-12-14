@@ -3475,14 +3475,42 @@ export const handler = router({
             if (!(await isEditor(b.passcode))) return error('Not authorised', 401);
             const name = String(b.name || '').trim();
             if (!name) return error('Subject name is required', 400);
+            const reqCats: string[] = Array.isArray(b.categories)
+                ? Array.from(new Set(b.categories.map((c: any) => String(c || '').trim()).filter(Boolean)))
+                : b.category
+                ? [String(b.category).trim()]
+                : [];
+
             const { items } = await db.list('subjects', { limit: 100 });
-            const existing = items.find((s: any) => String(s.name).toLowerCase() === name.toLowerCase());
+            const existing: any = items.find((s: any) => String(s.name).toLowerCase() === name.toLowerCase());
             if (existing) {
-                return json({ id: existing.id, name: existing.name }, 200);
+                if (reqCats.length > 0) {
+                    const curCats = Array.isArray(existing.categories) ? existing.categories : [];
+                    const merged = Array.from(new Set([...curCats, ...reqCats]));
+                    const updated = await db.update('subjects', existing.id, { ...existing, categories: merged });
+                    return json({ id: existing.id, name: existing.name, categories: merged, ...(updated || {}) }, 200);
+                }
+                return json({ id: existing.id, name: existing.name, categories: existing.categories }, 200);
             }
-            const [id] = await db.add('subjects', [{ name }]);
+            const record: any = { name, ...(reqCats.length > 0 ? { categories: reqCats } : {}) };
+            const [id] = await db.add('subjects', [record]);
             if (!id) return error('Failed to add subject', 500);
-            return json({ id, name }, 201);
+            return json({ id, name, ...(reqCats.length > 0 ? { categories: reqCats } : {}) }, 201);
+        },
+    ],
+
+    'POST /api/admin/subjects/:id/categories': [
+        async (ctx) => {
+            const b = (ctx.body || {}) as any;
+            if (!(await isEditor(b.passcode))) return error('Not authorised', 401);
+            const cats: string[] = Array.isArray(b.categories)
+                ? Array.from(new Set(b.categories.map((c: any) => String(c || '').trim()).filter(Boolean)))
+                : [];
+            const { items } = await db.list('subjects', { limit: 200 });
+            const existing: any = items.find((s: any) => s.id === ctx.params.id);
+            if (!existing) return error('Subject not found', 404);
+            const updated = await db.update('subjects', existing.id, { ...existing, categories: cats });
+            return json({ ok: true, subject: updated || { ...existing, categories: cats } });
         },
     ],
 

@@ -133,7 +133,40 @@ export function getBeceStanineGrade(percent: number, totalQuestions: number) {
     return { grade: 9, label: 'Grade 9', remark: 'Remedial', desc: 'Score: 0–34% (Remedial / Needs Intensive Practice)' };
 }
 
-type Subject = { id: string; name: string };
+type Subject = { id: string; name: string; categories?: string[] };
+
+const SUBJECT_CATEGORIES: { slug: string; label: string; trackCode: string | null }[] = [
+    { slug: 'basic', label: 'Basic 4 to 9 (BECE)', trackCode: null },
+    { slug: 'shs', label: 'WASSCE (SHS 1 - 3)', trackCode: 'SHS' },
+    { slug: 'gtle', label: 'GTLE', trackCode: 'GTLE' },
+    { slug: 'ges-promotion', label: 'GES Promotion Exams', trackCode: 'GES-PROMO' },
+];
+
+function normalizeTrackSlug(slugOrCode: string): string {
+    const s = String(slugOrCode || '').trim().toLowerCase();
+    if (s === 'bece' || s === 'basic') return 'basic';
+    if (s === 'wassce' || s === 'shs') return 'shs';
+    if (s === 'gtle') return 'gtle';
+    if (s === 'ges-promotion' || s === 'ges-promo') return 'ges-promotion';
+    return s;
+}
+
+function getEffectiveSubjectCategories(s: Subject): string[] {
+    if (Array.isArray(s.categories) && s.categories.length > 0) {
+        return s.categories.map(normalizeTrackSlug);
+    }
+    const n = s.name.toLowerCase();
+    if (n.includes('professional studies')) return ['gtle'];
+    if (n === 'ict' || n.includes('information and communications technology') || n.startsWith('ict ')) {
+        return ['shs'];
+    }
+    return ['basic', 'shs'];
+}
+
+function subjectBelongsToTrack(s: Subject, trackSlug: string): boolean {
+    const normSlug = normalizeTrackSlug(trackSlug);
+    return getEffectiveSubjectCategories(s).includes(normSlug);
+}
 type ContactMsg = {
     id: string;
     name: string;
@@ -2705,27 +2738,16 @@ function StudentView({
 
     const availableItems = useMemo(() => {
         if (level === 'GES-PROMO') {
-            return PROMOTION_RANK_ITEMS.filter((r) => !user.promotionRank || r.name === user.promotionRank);
+            const customGes = subjects.filter((s) => Array.isArray(s.categories) && s.categories.map(normalizeTrackSlug).includes('ges-promotion'));
+            const baseRanks = PROMOTION_RANK_ITEMS.filter((r) => !user.promotionRank || r.name === user.promotionRank);
+            return [...baseRanks, ...customGes];
         }
         if (level === 'GTLE') {
-            // Professional Studies questions are strictly for GTLE only
-            return subjects.filter((s) => s.name.toLowerCase().includes('professional studies'));
+            return subjects.filter((s) => subjectBelongsToTrack(s, 'gtle'));
         }
-        // Basic 4-9, BECE, SHS 1-3, and WASSCE must never display Professional Studies
-        let list = subjects.filter((s) => !s.name.toLowerCase().includes('professional studies'));
-
         const isBasicLevel = level === 'BECE' || activeSlug === 'basic' || activeSlug === 'bece' || (typeof level === 'number' && level >= 4 && level <= 9);
-
-        if (isBasicLevel) {
-            // ICT is only written at SHS and WASSCE — Basic level writes Computing and must NOT display ICT
-            list = list.filter((s) => {
-                const n = s.name.toLowerCase();
-                return !(n === 'ict' || n.includes('information and communications technology') || n.startsWith('ict '));
-            });
-        }
-        // At SHS 1-3 and WASSCE: Both ICT and Computing are available subjects taken by candidates
-
-        return list;
+        const trackKey = isBasicLevel ? 'basic' : 'shs';
+        return subjects.filter((s) => subjectBelongsToTrack(s, trackKey));
     }, [level, activeSlug, user.promotionRank, subjects]);
 
 
@@ -6867,10 +6889,13 @@ function SubjectsAdmin({
     reloadQuestions: () => Promise<void>;
     flash: Flash;
 }) {
+    const [selectedCat, setSelectedCat] = useState<string>('basic');
     const [name, setName] = useState('');
     const [adding, setAdding] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     const [search, setSearch] = useState('');
+
+    const activeCatMeta = SUBJECT_CATEGORIES.find((c) => c.slug === selectedCat) || SUBJECT_CATEGORIES[0];
 
     const handleRefresh = async () => {
         setRefreshing(true);
@@ -6890,14 +6915,21 @@ function SubjectsAdmin({
         if (!n) return;
         setAdding(true);
         try {
-            const res = await api.post('/api/admin/subjects', { passcode: code, name: n });
+            const res = await api.post('/api/admin/subjects', {
+                passcode: code,
+                name: n,
+                category: selectedCat,
+            });
             setName('');
-            const addedSub: Subject = res.data && res.data.id ? res.data : { id: 'subj-' + Date.now(), name: n };
+            const addedSub: Subject =
+                res.data && res.data.id
+                    ? res.data
+                    : { id: 'subj-' + Date.now(), name: n, categories: [selectedCat] };
             setSubjects((prev) => {
                 const filtered = prev.filter((s) => s.id !== addedSub.id && s.name.toLowerCase() !== addedSub.name.toLowerCase());
                 return [...filtered, addedSub].sort((a, b) => a.name.localeCompare(b.name));
             });
-            flash(true, `"${n}" added successfully.`);
+            flash(true, `"${n}" added to ${activeCatMeta.label}.`);
             await reloadSubjects();
             if (res.data?.id) {
                 reloadQuestions();
@@ -6906,6 +6938,27 @@ function SubjectsAdmin({
             flash(false, errMsg(e2, 'Could not add subject.'));
         } finally {
             setAdding(false);
+        }
+    };
+
+    const toggleCategoryForSubject = async (s: Subject, catSlug: string) => {
+        const current = getEffectiveSubjectCategories(s);
+        const next = current.includes(catSlug)
+            ? current.filter((c) => c !== catSlug)
+            : [...current, catSlug];
+        if (next.length === 0) {
+            flash(false, 'A subject must belong to at least one exam category (or delete it instead).');
+            return;
+        }
+        try {
+            await api.post(`/api/admin/subjects/${encodeURIComponent(s.id)}/categories`, {
+                passcode: code,
+                categories: next,
+            });
+            setSubjects((prev) => prev.map((item) => (item.id === s.id ? { ...item, categories: next } : item)));
+            flash(true, `Updated exam categories for "${s.name}".`);
+        } catch (e2) {
+            flash(false, errMsg(e2, 'Could not update subject categories.'));
         }
     };
 
@@ -6923,20 +6976,26 @@ function SubjectsAdmin({
         }
     };
 
+    const categorySubjects = useMemo(() => {
+        return subjects.filter((s) => subjectBelongsToTrack(s, selectedCat));
+    }, [subjects, selectedCat]);
+
     const filteredSubjects = useMemo(() => {
         const q = search.trim().toLowerCase();
-        if (!q) return subjects;
-        return subjects.filter((s) => s.name.toLowerCase().includes(q));
-    }, [subjects, search]);
+        if (!q) return categorySubjects;
+        return categorySubjects.filter((s) => s.name.toLowerCase().includes(q));
+    }, [categorySubjects, search]);
 
     return (
-        <section className="rounded-xl border border-slate-200 bg-white p-5">
-            <div className="flex items-center justify-between">
+        <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h2 className="text-sm font-semibold text-slate-900">
-                        Subjects ({subjects.length})
+                        Category-Scoped Subjects ({categorySubjects.length} in {activeCatMeta.label})
                     </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">Manage available subjects for all exams and tracks.</p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                        Create and allocate subjects directly inside each exam category to avoid mixing subjects across tracks.
+                    </p>
                 </div>
                 <button
                     type="button"
@@ -6949,11 +7008,37 @@ function SubjectsAdmin({
                     {refreshing ? 'Refreshing...' : 'Refresh'}
                 </button>
             </div>
-            <form onSubmit={add} className="mt-3 flex gap-2">
+
+            {/* Exam Category Selector Tabs */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {SUBJECT_CATEGORIES.map((cat) => {
+                    const active = selectedCat === cat.slug;
+                    const cnt = subjects.filter((s) => subjectBelongsToTrack(s, cat.slug)).length;
+                    return (
+                        <button
+                            key={cat.slug}
+                            type="button"
+                            onClick={() => setSelectedCat(cat.slug)}
+                            className={`rounded-xl border p-3 text-left transition ${
+                                active
+                                    ? 'border-[#364c83] bg-indigo-50/70 ring-1 ring-[#364c83]'
+                                    : 'border-slate-200 bg-slate-50/60 hover:border-slate-300'
+                            }`}
+                        >
+                            <div className={`text-xs font-bold ${active ? 'text-[#364c83]' : 'text-slate-800'}`}>{cat.label}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                                {cnt} subject{cnt === 1 ? '' : 's'}
+                            </div>
+                        </button>
+                    );
+                })}
+            </div>
+
+            <form onSubmit={add} className="flex gap-2">
                 <input
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Add a subject, e.g. History"
+                    placeholder={`Add a new subject inside ${activeCatMeta.label}...`}
                     className="input flex-1"
                 />
                 <button
@@ -6962,46 +7047,75 @@ function SubjectsAdmin({
                     className="flex items-center gap-1.5 rounded-lg bg-[#364c83] px-3.5 text-sm font-medium text-white hover:bg-[#1f2d57] disabled:opacity-50 transition"
                 >
                     {adding ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
-                    Add
+                    Add to {activeCatMeta.label.split(' ')[0]}
                 </button>
             </form>
-            {subjects.length > 5 && (
-                <div className="relative mt-3">
+
+            {categorySubjects.length > 5 && (
+                <div className="relative">
                     <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
                         type="text"
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Filter subjects..."
+                        placeholder={`Filter subjects in ${activeCatMeta.label}...`}
                         className="input pl-8 py-1.5 text-xs w-full"
                     />
                 </div>
             )}
-            <div className="mt-4 divide-y divide-slate-100">
-                {filteredSubjects.map((s) => (
-                    <div key={s.id} className="flex items-center justify-between py-2.5">
-                        <span className="flex items-center gap-2.5 text-sm font-medium text-slate-900">
-                            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-[#364c83]">
-                                <SubjectIcon name={s.name} size={16} />
+
+            <div className="divide-y divide-slate-100">
+                {filteredSubjects.map((s) => {
+                    const catQCount = questions.filter(
+                        (q) => q.subjectId === s.id && belongsToCategory(q.level, activeCatMeta.trackCode)
+                    ).length;
+                    const effCats = getEffectiveSubjectCategories(s);
+                    return (
+                        <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                            <span className="flex items-center gap-2.5 text-sm font-medium text-slate-900">
+                                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-[#364c83]">
+                                    <SubjectIcon name={s.name} size={16} />
+                                </span>
+                                <div>
+                                    <div className="font-semibold text-slate-900">{s.name}</div>
+                                    <div className="text-[11px] text-slate-400">{catQCount} questions in {activeCatMeta.label}</div>
+                                </div>
                             </span>
-                            {s.name}
-                            <span className="text-xs font-normal text-slate-400">
-                                {questions.filter((q) => q.subjectId === s.id).length} questions
-                            </span>
-                        </span>
-                        <button
-                            type="button"
-                            onClick={() => remove(s)}
-                            className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                            aria-label={`Delete ${s.name}`}
-                        >
-                            <Trash2 size={15} />
-                        </button>
-                    </div>
-                ))}
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                {SUBJECT_CATEGORIES.map((cat) => {
+                                    const has = effCats.includes(cat.slug);
+                                    return (
+                                        <button
+                                            key={cat.slug}
+                                            type="button"
+                                            onClick={() => toggleCategoryForSubject(s, cat.slug)}
+                                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold border transition ${
+                                                has
+                                                    ? 'bg-indigo-100 text-[#364c83] border-indigo-200'
+                                                    : 'bg-white text-slate-400 border-slate-200 hover:text-slate-600'
+                                            }`}
+                                            title={`Click to ${has ? 'remove from' : 'assign to'} ${cat.label}`}
+                                        >
+                                            {cat.slug === 'basic' ? 'BECE' : cat.slug === 'shs' ? 'WASSCE' : cat.slug === 'gtle' ? 'GTLE' : 'GES'}
+                                        </button>
+                                    );
+                                })}
+                                <button
+                                    type="button"
+                                    onClick={() => remove(s)}
+                                    className="ml-1 rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                    aria-label={`Delete ${s.name}`}
+                                >
+                                    <Trash2 size={15} />
+                                </button>
+                            </div>
+                        </div>
+                    );
+                })}
                 {filteredSubjects.length === 0 && (
-                    <p className="py-3 text-sm text-slate-400">
-                        {subjects.length === 0 ? 'No subjects yet.' : 'No matching subjects.'}
+                    <p className="py-4 text-sm text-slate-400">
+                        No subjects allocated to {activeCatMeta.label} yet. Use the input above to create one inside this category.
                     </p>
                 )}
             </div>
@@ -7264,12 +7378,14 @@ function QuestionsAdmin({
 
     const activeTrack = TRACKS.find((t) => t.slug === selectedTrackSlug) || null;
     const isGesPromoPortal = activeTrack?.code === 'GES-PROMO';
-    const isGtlePortal = activeTrack?.code === 'GTLE';
     const portalItems = isGesPromoPortal
-        ? PROMOTION_RANK_ITEMS
-        : isGtlePortal
-          ? subjects.filter((s) => s.name.toLowerCase().includes('professional studies'))
-          : subjects.filter((s) => !s.name.toLowerCase().includes('professional studies'));
+        ? [
+              ...PROMOTION_RANK_ITEMS,
+              ...subjects.filter((s) => Array.isArray(s.categories) && s.categories.map(normalizeTrackSlug).includes('ges-promotion')),
+          ]
+        : activeTrack
+        ? subjects.filter((s) => subjectBelongsToTrack(s, activeTrack.slug))
+        : subjects;
     const itemSingularLabel = isGesPromoPortal ? 'Promotion Rank' : 'Subject';
     const itemPluralLabel = isGesPromoPortal ? 'Promotion Ranks' : 'Subjects';
     const activeSubject = portalItems.find((s) => s.id === selectedSubjectId) || null;
@@ -7917,7 +8033,10 @@ function QuestionsAdmin({
                         const badgeText =
                             t.code === null ? 'Basic 4 – Basic 9' : t.code === 'SHS' ? 'SHS 1 – SHS 3' : t.code;
                         const isGesCard = t.code === 'GES-PROMO';
-                        const cardCount = isGesCard ? PROMOTION_RANK_ITEMS.length : subjects.length;
+                        const cardCount = isGesCard
+                            ? PROMOTION_RANK_ITEMS.length +
+                              subjects.filter((s) => Array.isArray(s.categories) && s.categories.map(normalizeTrackSlug).includes('ges-promotion')).length
+                            : subjects.filter((s) => subjectBelongsToTrack(s, t.slug)).length;
                         const cardUnit = isGesCard ? 'promotion rank card' : 'subject card';
 
                         return (
