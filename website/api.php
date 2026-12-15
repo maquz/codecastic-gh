@@ -1571,22 +1571,70 @@ if ($route === 'auth/login' && $method === 'POST') {
     $found = null;
 
     if ($schoolCode !== '' && $studentIdentifier !== '') {
-        // School student login via School Code + Name or Student Code
+        // School student login via School Code (or Student ID) + Name or Student Code
+        $normText = function($val) {
+            return preg_replace('/\s+/', ' ', strtolower(trim((string)$val)));
+        };
+        $namesMatch = function($a, $b) use ($normText) {
+            $na = $normText($a);
+            $nb = $normText($b);
+            if ($na === '' || $nb === '') return false;
+            if ($na === $nb) return true;
+            $ta = explode(' ', $na);
+            $tb = explode(' ', $nb);
+            if (count($ta) >= 2 && count($ta) === count($tb)) {
+                sort($ta);
+                sort($tb);
+                if ($ta === $tb) return true;
+            }
+            return false;
+        };
+
+        $matchedSchoolId = '';
+        $matchedSchoolName = '';
+        if (!empty($db['schools'])) {
+            foreach ($db['schools'] as $sc) {
+                if (strtoupper(trim((string)($sc['code'] ?? ''))) === $schoolCode) {
+                    $matchedSchoolId = (string)($sc['id'] ?? '');
+                    $matchedSchoolName = (string)($sc['name'] ?? '');
+                    break;
+                }
+            }
+        }
+
+        $identLower = $normText($studentIdentifier);
         foreach ($db['users'] as $u) {
             $uSchoolCode = strtoupper(trim((string)($u['schoolCode'] ?? '')));
-            if ($uSchoolCode === $schoolCode) {
-                $uName = strtolower(trim((string)($u['name'] ?? '')));
-                $uCode = strtolower(trim((string)($u['studentCode'] ?? '')));
-                $uId = strtolower(trim((string)($u['id'] ?? '')));
-                $uEmail = strtolower(trim((string)($u['email'] ?? '')));
-                $identLower = strtolower($studentIdentifier);
+            $uSchoolId = (string)($u['schoolId'] ?? '');
+            $uSchoolName = (string)($u['schoolName'] ?? '');
+            $inSchool = ($uSchoolCode === $schoolCode)
+                || ($matchedSchoolId !== '' && $uSchoolId === $matchedSchoolId)
+                || ($matchedSchoolName !== '' && strcasecmp(trim($uSchoolName), trim($matchedSchoolName)) === 0);
 
-                if ($uName === $identLower || $uCode === $identLower || $uId === $identLower || $uEmail === $identLower) {
+            if ($inSchool) {
+                $uName = (string)($u['name'] ?? '');
+                $uCode = $normText($u['studentCode'] ?? '');
+                $uId = $normText($u['id'] ?? '');
+                $uEmail = $normText($u['email'] ?? '');
+
+                if ($namesMatch($uName, $studentIdentifier) || ($uCode !== '' && $uCode === $identLower) || $uId === $identLower || ($uEmail !== '' && $uEmail === $identLower)) {
                     $found = $u;
                     break;
                 }
             }
         }
+
+        // Fallback: if user entered Student ID/Code in the School Join Code box and Full Name in the second box
+        if (!$found) {
+            foreach ($db['users'] as $u) {
+                $uCodeUpper = strtoupper(trim((string)($u['studentCode'] ?? '')));
+                if ($uCodeUpper !== '' && $uCodeUpper === $schoolCode && $namesMatch($u['name'] ?? '', $studentIdentifier)) {
+                    $found = $u;
+                    break;
+                }
+            }
+        }
+
         if (!$found) {
             errorOut('Student not found for school code ' . $schoolCode . '. Please verify your name or student ID.', 404);
         }

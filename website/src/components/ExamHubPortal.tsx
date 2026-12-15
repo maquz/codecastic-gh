@@ -1832,7 +1832,9 @@ function StudentAuthView({
                 </h2>
                 <p className="mt-1 text-sm text-slate-500">
                     {mode === 'login'
-                        ? 'Enter your registered email and password to sign in — you will be taken straight to your portal.'
+                        ? !isGesPromo && studentLoginType === 'school'
+                            ? 'Enter your School Join Code (or Student ID) and your Full Name to sign in.'
+                            : 'Enter your registered email and password to sign in — you will be taken straight to your portal.'
                         : mode === 'recover'
                         ? 'Enter your registered email address below to view your recovered password or set a new one directly in the browser.'
                         : 'Register with your details below to start practising exams on ExamHub.'}

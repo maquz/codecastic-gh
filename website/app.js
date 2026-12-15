@@ -16712,15 +16712,43 @@ var handler = router({
       const { items: users } = await db.list("users", { limit: 1e4 });
       let user = null;
       if (schoolCode && studentIdentifier) {
+        const normText = (val) => String(val || "").trim().toLowerCase().replace(/\s+/g, " ");
+        const namesMatch = (a, b2) => {
+          const na = normText(a);
+          const nb = normText(b2);
+          if (!na || !nb) return false;
+          if (na === nb) return true;
+          const ta = na.split(" ");
+          const tb = nb.split(" ");
+          if (ta.length >= 2 && ta.length === tb.length) {
+            const sa = [...ta].sort().join(" ");
+            const sb = [...tb].sort().join(" ");
+            if (sa === sb) return true;
+          }
+          return false;
+        };
+        const { items: schools } = await db.list("schools", { limit: 1e3 });
+        const matchedSchool = schools.find((sc) => String(sc.code || "").trim().toUpperCase() === schoolCode);
+        const matchedSchoolId = matchedSchool ? String(matchedSchool.id || "") : "";
+        const matchedSchoolName = matchedSchool ? String(matchedSchool.name || "").trim().toLowerCase() : "";
+        const identNorm = normText(studentIdentifier);
         user = users.find((u) => {
           const uSchoolCode = String(u.schoolCode || "").trim().toUpperCase();
-          if (uSchoolCode !== schoolCode) return false;
-          const uName = String(u.name || "").trim().toLowerCase();
-          const uCode = String(u.studentCode || "").trim().toLowerCase();
-          const uId = String(u.id || "").trim().toLowerCase();
-          const uEmail = String(u.email || "").trim().toLowerCase();
-          return uName === studentIdentifier || uCode === studentIdentifier || uId === studentIdentifier || uEmail === studentIdentifier;
+          const uSchoolId = String(u.schoolId || "");
+          const uSchoolName = String(u.schoolName || "").trim().toLowerCase();
+          const inSchool = uSchoolCode === schoolCode || matchedSchoolId && uSchoolId === matchedSchoolId || matchedSchoolName && uSchoolName === matchedSchoolName;
+          if (!inSchool) return false;
+          const uCode = normText(u.studentCode);
+          const uId = normText(u.id);
+          const uEmail = normText(u.email);
+          return namesMatch(u.name, studentIdentifier) || uCode && uCode === identNorm || uId === identNorm || uEmail && uEmail === identNorm;
         });
+        if (!user) {
+          user = users.find((u) => {
+            const uCodeUpper = String(u.studentCode || "").trim().toUpperCase();
+            return uCodeUpper === schoolCode && namesMatch(u.name, studentIdentifier);
+          });
+        }
         if (!user) {
           return error(`Student not found for school code ${schoolCode}. Please verify your name or student ID.`, 404);
         }
