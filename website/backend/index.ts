@@ -2822,16 +2822,19 @@ export const handler = router({
             const u = await getUserByToken(b.token);
             if (!u || !['school_admin', 'admin'].includes(u.role)) return error('Not authorised', 403);
             const schoolId = String(u.schoolId || '');
+            const schoolCode = String(u.schoolCode || '');
+            const schoolName = String(u.schoolName || '');
             const teacherId = String(b.teacherId || '').trim();
             if (!teacherId) return error('Teacher ID is required', 400);
 
             const { items: users } = await db.list('users', { limit: 5000 });
-            const target = users.find((usr: any) => usr.id === teacherId && String(usr.schoolId) === schoolId);
+            const target = users.find((usr: any) => usr.id === teacherId && matchesSchool(usr, schoolId, schoolCode, schoolName));
             if (!target) return error('Teacher not found in your school', 404);
 
             const updates: any = { updatedAt: Date.now() };
             if (b.name && String(b.name).trim()) updates.name = String(b.name).trim();
             if (b.gender !== undefined) updates.gender = String(b.gender).trim();
+            if (b.phone !== undefined) updates.phone = String(b.phone).trim();
             if (b.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.email)) updates.email = String(b.email).trim().toLowerCase();
             if (Array.isArray(b.assignedSubjects)) updates.assignedSubjects = b.assignedSubjects;
             if (Array.isArray(b.assignedLevels)) updates.assignedLevels = b.assignedLevels;

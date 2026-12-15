@@ -4346,6 +4346,7 @@ if ($route === 'school/teachers/update' && $method === 'POST') {
         if (($usr['id'] ?? '') === $teacherId && matchesSchool($usr, $schoolId, $schoolCode, $schoolName)) {
             if (isset($b['name']) && trim((string)$b['name']) !== '') $usr['name'] = trim((string)$b['name']);
             if (isset($b['gender'])) $usr['gender'] = trim((string)$b['gender']);
+            if (isset($b['phone'])) $usr['phone'] = trim((string)$b['phone']);
             if (isset($b['email']) && filter_var($b['email'], FILTER_VALIDATE_EMAIL)) $usr['email'] = strtolower(trim((string)$b['email']));
             if (isset($b['assignedSubjects']) && is_array($b['assignedSubjects'])) $usr['assignedSubjects'] = $b['assignedSubjects'];
             if (isset($b['assignedLevels']) && is_array($b['assignedLevels'])) $usr['assignedLevels'] = $b['assignedLevels'];

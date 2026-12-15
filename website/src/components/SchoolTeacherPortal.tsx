@@ -169,6 +169,106 @@ export function getSchoolAvailableSubjects(schoolName?: string, category?: strin
     return STANDARD_SUBJECTS;
 }
 
+export type CatalogSubjectItem = { id?: string; name: string; categories?: string[] };
+
+export function emitSystemSync(reason = 'update') {
+    try {
+        window.dispatchEvent(new CustomEvent('codecastic:sync', { detail: { reason, at: Date.now() } }));
+        if (typeof BroadcastChannel !== 'undefined') {
+            const ch = new BroadcastChannel('codecastic-sync');
+            ch.postMessage({ reason, at: Date.now() });
+            ch.close();
+        }
+    } catch {
+        // ignore
+    }
+}
+
+export function subscribeSystemSync(onSync: () => void, intervalMs = 30000): () => void {
+    const handleSync = () => onSync();
+    const handleFocus = () => onSync();
+    const handleVis = () => {
+        if (document.visibilityState === 'visible') onSync();
+    };
+    window.addEventListener('codecastic:sync', handleSync);
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVis);
+    let ch: BroadcastChannel | null = null;
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            ch = new BroadcastChannel('codecastic-sync');
+            ch.onmessage = () => onSync();
+        }
+    } catch {
+        // ignore
+    }
+    const timer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') onSync();
+    }, intervalMs);
+    return () => {
+        window.removeEventListener('codecastic:sync', handleSync);
+        window.removeEventListener('focus', handleFocus);
+        document.removeEventListener('visibilitychange', handleVis);
+        if (ch) {
+            try { ch.close(); } catch {}
+        }
+        window.clearInterval(timer);
+    };
+}
+
+export function mergeSchoolSubjects(
+    catalogSubjects: CatalogSubjectItem[],
+    schoolName?: string,
+    category?: string
+): string[] {
+    const base = getSchoolAvailableSubjects(schoolName, category);
+    const basicOnly = isBasicSchoolOnly(schoolName, category);
+    const shsOnly = isShsSchoolOnly(schoolName, category);
+    const seen = new Set<string>();
+    const out: string[] = [];
+
+    const addName = (raw: string) => {
+        const clean = String(raw || '').trim();
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(clean);
+    };
+
+    for (const b of base) addName(b);
+
+    for (const s of catalogSubjects || []) {
+        const name = String(s?.name || '').trim();
+        if (!name) continue;
+        const lower = name.toLowerCase();
+        const cats = Array.isArray(s?.categories) ? s.categories.map((c) => String(c).toLowerCase()) : [];
+
+        if (basicOnly) {
+            if (cats.length > 0) {
+                if (!cats.includes('basic')) continue;
+            } else if (lower === 'professional studies') {
+                continue;
+            }
+        } else if (shsOnly) {
+            if (cats.length > 0) {
+                if (!cats.includes('shs')) continue;
+            } else if (lower === 'professional studies') {
+                continue;
+            }
+        } else {
+            if (cats.length > 0) {
+                if (!cats.includes('basic') && !cats.includes('shs')) continue;
+            } else if (lower === 'professional studies') {
+                continue;
+            }
+        }
+        addName(name);
+    }
+
+    return out;
+}
+
 export function getBeceStanineGrade(percent: number, totalQuestions: number) {
     if (totalQuestions !== 100) return null;
     const p = Math.round(percent);
@@ -586,8 +686,26 @@ export function TeacherPortalView({
     ]);
 
 
+    const [catalogSubjects, setCatalogSubjects] = useState<CatalogSubjectItem[]>([]);
+    useEffect(() => {
+        const fetchCatalogSubjects = () => {
+            api.get('/api/subjects')
+                .then((res) => {
+                    if (Array.isArray(res.data?.subjects)) {
+                        setCatalogSubjects(res.data.subjects);
+                    }
+                })
+                .catch(() => {});
+        };
+        fetchCatalogSubjects();
+        return subscribeSystemSync(fetchCatalogSubjects);
+    }, []);
+
     const teacherAvailableLevels = useMemo(() => getSchoolAvailableLevels(user.schoolName, (user as any).schoolCategory), [user.schoolName, (user as any).schoolCategory]);
-    const teacherAvailableSubjects = useMemo(() => getSchoolAvailableSubjects(user.schoolName, (user as any).schoolCategory), [user.schoolName, (user as any).schoolCategory]);
+    const teacherAvailableSubjects = useMemo(
+        () => mergeSchoolSubjects(catalogSubjects, user.schoolName, (user as any).schoolCategory),
+        [catalogSubjects, user.schoolName, (user as any).schoolCategory]
+    );
 
     const handleAddCustomQuestion = (qType: 'multiple_choice' | 'text' | 'file_upload' = 'multiple_choice') => {
         setCustomQuestions((prev) => [
@@ -2880,10 +2998,14 @@ export function SchoolAdminPortalView({
     const [addingStudent, setAddingStudent] = useState(false);
 
     // School Type & Scoped Levels/Subjects (Strictly excludes SHS for Basic schools)
+    const [catalogSubjects, setCatalogSubjects] = useState<CatalogSubjectItem[]>([]);
     const isBasicSchool = isBasicSchoolOnly(user.schoolName, (user as any).schoolCategory || stats?.category);
     const isShsSchool = isShsSchoolOnly(user.schoolName, (user as any).schoolCategory || stats?.category);
     const schoolAvailableLevels = useMemo(() => getSchoolAvailableLevels(user.schoolName, (user as any).schoolCategory || stats?.category), [user.schoolName, (user as any).schoolCategory, stats?.category]);
-    const schoolAvailableSubjects = useMemo(() => getSchoolAvailableSubjects(user.schoolName, (user as any).schoolCategory || stats?.category), [user.schoolName, (user as any).schoolCategory, stats?.category]);
+    const schoolAvailableSubjects = useMemo(
+        () => mergeSchoolSubjects(catalogSubjects, user.schoolName, (user as any).schoolCategory || stats?.category),
+        [catalogSubjects, user.schoolName, (user as any).schoolCategory, stats?.category]
+    );
     const allLevelsLabel = isBasicSchool
         ? 'All School Levels (Basic 4 - 9)'
         : isShsSchool
@@ -2937,14 +3059,18 @@ export function SchoolAdminPortalView({
 
     const loadAll = useCallback(async () => {
         try {
-            const [pRes, tRes, sRes] = await Promise.all([
+            const [pRes, tRes, sRes, subRes] = await Promise.all([
                 api.post('/api/school/performance', { token }),
                 api.post('/api/school/teachers', { token }),
-                api.post('/api/school/students', { token })
+                api.post('/api/school/students', { token }),
+                api.get('/api/subjects').catch(() => ({ data: { subjects: null } })),
             ]);
             setStats(pRes.data);
             setTeachers(tRes.data.teachers || []);
             setStudents(sRes.data.students || []);
+            if (Array.isArray(subRes.data?.subjects)) {
+                setCatalogSubjects(subRes.data.subjects);
+            }
         } catch {
             // ignore
         } finally {
@@ -2954,6 +3080,7 @@ export function SchoolAdminPortalView({
 
     useEffect(() => {
         loadAll();
+        return subscribeSystemSync(loadAll);
     }, [loadAll]);
 
     const handleCopyCode = () => {

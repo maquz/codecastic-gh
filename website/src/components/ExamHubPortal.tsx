@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { api } from '@appdeploy/client';
 import { TRACKS } from '../exams';
 import { navigate } from '../ui';
-import { SchoolAuthModal, SchoolAdminPortalView, TeacherPortalView, isTeacherUser } from './SchoolTeacherPortal';
+import { SchoolAuthModal, SchoolAdminPortalView, TeacherPortalView, isTeacherUser, emitSystemSync } from './SchoolTeacherPortal';
 import type { PortalUser } from './SchoolTeacherPortal';
 import SpecialLessonNotesAdmin from './SpecialLessonNotesAdmin';
 import {
@@ -6932,6 +6932,7 @@ function SubjectsAdmin({
                 return [...filtered, addedSub].sort((a, b) => a.name.localeCompare(b.name));
             });
             flash(true, `"${n}" added to ${activeCatMeta.label}.`);
+            emitSystemSync('subjects');
             await reloadSubjects();
             if (res.data?.id) {
                 reloadQuestions();
@@ -6958,6 +6959,7 @@ function SubjectsAdmin({
                 categories: next,
             });
             setSubjects((prev) => prev.map((item) => (item.id === s.id ? { ...item, categories: next } : item)));
+            emitSystemSync('subjects');
             flash(true, `Updated exam categories for "${s.name}".`);
         } catch (e2) {
             flash(false, errMsg(e2, 'Could not update subject categories.'));

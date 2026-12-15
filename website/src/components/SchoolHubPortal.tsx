@@ -5,6 +5,12 @@ import { TRACKS } from '../exams';
 import { navigate } from '../ui';
 import { GHANA_REGIONS, getDistrictsForRegion } from '../lib/ghanaRegions';
 import {
+    CatalogSubjectItem,
+    mergeSchoolSubjects,
+    emitSystemSync,
+    subscribeSystemSync,
+} from './SchoolTeacherPortal';
+import {
     School,
     LayoutDashboard,
     Users,
@@ -34,6 +40,7 @@ import {
     Receipt,
     Clock,
     X,
+    Edit3,
 } from 'lucide-react';
 
 const TOKEN_KEY = 'codecastic_examhub_token';
@@ -250,11 +257,24 @@ export default function SchoolHubPortal() {
         }
     }, [user, navItems, activeModule]);
 
-    const loadAllData = useCallback(async (tok: string, role: HubRole) => {
+    const [catalogSubjects, setCatalogSubjects] = useState<CatalogSubjectItem[]>([]);
+    const availableSubjects = useMemo(() => {
+        const merged = mergeSchoolSubjects(
+            catalogSubjects,
+            dashboard?.school?.name || user?.schoolName,
+            dashboard?.school?.category || user?.schoolCategory
+        );
+        return merged.length > 0 ? merged : SUBJECT_LIST;
+    }, [catalogSubjects, dashboard?.school?.name, dashboard?.school?.category, user?.schoolName, user?.schoolCategory]);
+
+    const loadAllData = useCallback(async (tok: string, role: HubRole, silent = false) => {
         if (!tok) return;
-        setLoadingData(true);
+        if (!silent) setLoadingData(true);
         try {
             const reqs: Promise<any>[] = [
+                api.get('/api/subjects').then((r) => {
+                    if (Array.isArray(r.data?.subjects)) setCatalogSubjects(r.data.subjects);
+                }),
                 api.post('/api/schoolhub/dashboard', { token: tok }).then((r) => setDashboard(r.data)),
                 api.post('/api/schoolhub/sis/list', { token: tok }).then((r) =>
                     setSisData({ students: r.data.students || [], teachers: r.data.teachers || [], parents: r.data.parents || [] })
@@ -287,13 +307,14 @@ export default function SchoolHubPortal() {
             }
             await Promise.allSettled(reqs);
         } finally {
-            setLoadingData(false);
+            if (!silent) setLoadingData(false);
         }
     }, []);
 
     useEffect(() => {
         if (user && token) {
             loadAllData(token, hubRole);
+            return subscribeSystemSync(() => loadAllData(token, hubRole, true));
         }
     }, [user, token, hubRole, loadAllData]);
 
@@ -837,6 +858,7 @@ export default function SchoolHubPortal() {
                             hubRole={hubRole}
                             token={token}
                             sisData={sisData}
+                            availableSubjects={availableSubjects}
                             onRefresh={() => loadAllData(token, hubRole)}
                             flash={flash}
                         />
@@ -1159,7 +1181,7 @@ function StatCard({
 /* ================================================================== */
 /* MODULE 2: Student Information System (SIS) & People                */
 /* ================================================================== */
-function SisModule({ hubRole, token, sisData, onRefresh, flash }: any) {
+function SisModule({ hubRole, token, sisData, availableSubjects = SUBJECT_LIST, onRefresh, flash }: any) {
     const [tab, setTab] = useState<'students' | 'teachers' | 'parents'>('students');
     const [search, setSearch] = useState('');
     const [busy, setBusy] = useState(false);
@@ -1182,6 +1204,16 @@ function SisModule({ hubRole, token, sisData, onRefresh, flash }: any) {
     const [tPhone, setTPhone] = useState('');
     const [tSubjects, setTSubjects] = useState<string[]>(['Mathematics']);
     const [tLevels, setTLevels] = useState<(number | string)[]>([8]);
+
+    // Edit teacher form (Principal only)
+    const [editingTeacher, setEditingTeacher] = useState<any | null>(null);
+    const [editTName, setEditTName] = useState('');
+    const [editTEmail, setEditTEmail] = useState('');
+    const [editTPhone, setEditTPhone] = useState('');
+    const [editTSubjects, setEditTSubjects] = useState<string[]>([]);
+    const [editTLevels, setEditTLevels] = useState<(number | string)[]>([]);
+    const [editTPassword, setEditTPassword] = useState('');
+    const [savingTeacherEdit, setSavingTeacherEdit] = useState(false);
 
     // Add parent form (Principal only)
     const [pName, setPName] = useState('');
@@ -1237,11 +1269,64 @@ function SisModule({ hubRole, token, sisData, onRefresh, flash }: any) {
             setTEmail('');
             setTPhone('');
             flash(true, 'Teacher added successfully (default password: Teacher2026#).');
+            emitSystemSync('teacher');
             onRefresh();
         } catch (err) {
             flash(false, errMsg(err, 'Could not add teacher.'));
         } finally {
             setBusy(false);
+        }
+    };
+
+    const startEditTeacher = (t: any) => {
+        setEditingTeacher(t);
+        setEditTName(t.name || '');
+        setEditTEmail(t.email || '');
+        setEditTPhone(t.phone || '');
+        setEditTSubjects(Array.isArray(t.assignedSubjects) ? t.assignedSubjects : []);
+        setEditTLevels(
+            Array.isArray(t.assignedLevels)
+                ? t.assignedLevels.map((l: any) => (/^\d+$/.test(String(l)) ? Number(l) : String(l)))
+                : []
+        );
+        setEditTPassword('');
+    };
+
+    const saveEditTeacher = async (e: FormEvent) => {
+        e.preventDefault();
+        if (!editingTeacher) return;
+        setSavingTeacherEdit(true);
+        try {
+            await api.post('/api/school/teachers/update', {
+                token,
+                teacherId: editingTeacher.id,
+                name: editTName.trim(),
+                email: editTEmail.trim(),
+                phone: editTPhone.trim(),
+                assignedSubjects: editTSubjects,
+                assignedLevels: editTLevels.map((l) => String(l)),
+                newPassword: editTPassword.trim() || undefined,
+            });
+            flash(true, `Teacher "${editTName.trim()}" updated successfully.`);
+            setEditingTeacher(null);
+            emitSystemSync('teacher');
+            onRefresh();
+        } catch (err) {
+            flash(false, errMsg(err, 'Could not update teacher details.'));
+        } finally {
+            setSavingTeacherEdit(false);
+        }
+    };
+
+    const deleteTeacher = async (t: any) => {
+        if (!confirm(`Remove teacher "${t.name}" from your school?`)) return;
+        try {
+            await api.post('/api/school/teachers/delete', { token, teacherId: t.id });
+            flash(true, `Teacher "${t.name}" removed.`);
+            emitSystemSync('teacher');
+            onRefresh();
+        } catch (err) {
+            flash(false, errMsg(err, 'Could not remove teacher.'));
         }
     };
 
@@ -1365,9 +1450,9 @@ function SisModule({ hubRole, token, sisData, onRefresh, flash }: any) {
                         <input required type="email" value={tEmail} onChange={(e) => setTEmail(e.target.value)} placeholder="Teacher Email *" className="input" />
                         <input value={tPhone} onChange={(e) => setTPhone(e.target.value)} placeholder="Phone Number" className="input" />
                     </div>
-                    <div className="text-[11px] font-semibold text-slate-600">Assigned Subjects:</div>
+                    <div className="text-[11px] font-semibold text-slate-600">Assigned Subjects (auto-synced with system subjects):</div>
                     <div className="flex flex-wrap gap-1.5">
-                        {SUBJECT_LIST.map((sub) => {
+                        {availableSubjects.map((sub: string) => {
                             const active = tSubjects.includes(sub);
                             return (
                                 <button
@@ -1486,20 +1571,169 @@ function SisModule({ hubRole, token, sisData, onRefresh, flash }: any) {
             )}
 
             {tab === 'teachers' && (
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs grid gap-3 md:grid-cols-2">
-                    {sisData.teachers.map((t: any) => (
-                        <div key={t.id} className="rounded-xl border border-slate-200 p-4">
-                            <div className="text-sm font-bold text-slate-900">{t.name}</div>
-                            <div className="text-xs text-slate-500">{t.email} · {t.phone || 'No phone'}</div>
-                            <div className="mt-2 flex flex-wrap gap-1">
-                                {(t.assignedSubjects || []).map((sub: string) => (
-                                    <span key={sub} className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#364c83]">
-                                        {sub}
-                                    </span>
-                                ))}
+                <div className="space-y-4">
+                    {hubRole === 'principal' && editingTeacher && (
+                        <form
+                            onSubmit={saveEditTeacher}
+                            className="rounded-2xl border-2 border-[#364c83]/30 bg-indigo-50/30 p-5 shadow-2xs space-y-3"
+                        >
+                            <div className="flex items-center justify-between gap-2">
+                                <h3 className="text-sm font-bold text-slate-900">
+                                    Edit Teacher: {editingTeacher.name}
+                                </h3>
+                                <button
+                                    type="button"
+                                    onClick={() => setEditingTeacher(null)}
+                                    className="rounded-lg p-1 text-slate-500 hover:bg-slate-200/60 hover:text-slate-800"
+                                    title="Cancel editing"
+                                >
+                                    <X size={16} />
+                                </button>
                             </div>
-                        </div>
-                    ))}
+                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                <input
+                                    required
+                                    value={editTName}
+                                    onChange={(e) => setEditTName(e.target.value)}
+                                    placeholder="Teacher Full Name *"
+                                    className="input bg-white"
+                                />
+                                <input
+                                    required
+                                    type="email"
+                                    value={editTEmail}
+                                    onChange={(e) => setEditTEmail(e.target.value)}
+                                    placeholder="Teacher Email *"
+                                    className="input bg-white"
+                                />
+                                <input
+                                    value={editTPhone}
+                                    onChange={(e) => setEditTPhone(e.target.value)}
+                                    placeholder="Phone Number"
+                                    className="input bg-white"
+                                />
+                                <input
+                                    value={editTPassword}
+                                    onChange={(e) => setEditTPassword(e.target.value)}
+                                    placeholder="New Password (optional)"
+                                    className="input bg-white"
+                                />
+                            </div>
+                            <div className="text-[11px] font-semibold text-slate-600">Assigned Subjects:</div>
+                            <div className="flex flex-wrap gap-1.5">
+                                {availableSubjects.map((sub: string) => {
+                                    const active = editTSubjects.includes(sub);
+                                    return (
+                                        <button
+                                            key={sub}
+                                            type="button"
+                                            onClick={() =>
+                                                setEditTSubjects((prev) =>
+                                                    active ? prev.filter((x) => x !== sub) : [...prev, sub]
+                                                )
+                                            }
+                                            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border ${
+                                                active
+                                                    ? 'bg-[#364c83] text-white border-[#364c83]'
+                                                    : 'bg-white text-slate-600 border-slate-200'
+                                            }`}
+                                        >
+                                            {sub}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="text-[11px] font-semibold text-slate-600">Assigned Grade Levels:</div>
+                            <div className="flex flex-wrap gap-1.5">
+                                {([4, 5, 6, 7, 8, 9, 'SHS 1', 'SHS 2', 'SHS 3'] as (number | string)[]).map((lvl) => {
+                                    const active = editTLevels.map(String).includes(String(lvl));
+                                    return (
+                                        <button
+                                            key={String(lvl)}
+                                            type="button"
+                                            onClick={() =>
+                                                setEditTLevels((prev) =>
+                                                    active
+                                                        ? prev.filter((x) => String(x) !== String(lvl))
+                                                        : [...prev, lvl]
+                                                )
+                                            }
+                                            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border ${
+                                                active
+                                                    ? 'bg-emerald-700 text-white border-emerald-700'
+                                                    : 'bg-white text-slate-600 border-slate-200'
+                                            }`}
+                                        >
+                                            {typeof lvl === 'number' ? `Basic ${lvl}` : lvl}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="flex items-center gap-2 pt-1">
+                                <button
+                                    type="submit"
+                                    disabled={savingTeacherEdit}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#364c83] px-4 py-2 text-xs font-bold text-white hover:bg-[#1f2d57] disabled:opacity-50"
+                                >
+                                    {savingTeacherEdit && <Loader2 size={13} className="animate-spin" />}
+                                    Save Changes
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setEditingTeacher(null)}
+                                    className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
+                    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs grid gap-3 md:grid-cols-2">
+                        {sisData.teachers.map((t: any) => (
+                            <div key={t.id} className="rounded-xl border border-slate-200 p-4 flex flex-col justify-between gap-2">
+                                <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                        <div className="text-sm font-bold text-slate-900 truncate">{t.name}</div>
+                                        <div className="text-xs text-slate-500 truncate">{t.email} · {t.phone || 'No phone'}</div>
+                                    </div>
+                                    {hubRole === 'principal' && (
+                                        <div className="flex items-center gap-1 shrink-0">
+                                            <button
+                                                type="button"
+                                                onClick={() => startEditTeacher(t)}
+                                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#364c83] hover:border-indigo-200"
+                                                title="Edit teacher details"
+                                            >
+                                                <Edit3 size={12} />
+                                                Edit
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => deleteTeacher(t)}
+                                                className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                                title="Remove teacher"
+                                            >
+                                                <Trash2 size={13} />
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                    {(t.assignedSubjects || []).map((sub: string) => (
+                                        <span key={sub} className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#364c83]">
+                                            {sub}
+                                        </span>
+                                    ))}
+                                    {(t.assignedLevels || []).map((lvl: any) => (
+                                        <span key={String(lvl)} className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                            {/^\d+$/.test(String(lvl)) ? `Basic ${lvl}` : String(lvl)}
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
                 </div>
             )}
 
