@@ -18162,6 +18162,7 @@ var handler = router({
           id: String(q2.id),
           text: String(q2.text || ""),
           options: Array.isArray(q2.options) ? q2.options : [],
+          correctIndex: typeof q2.correctIndex === "number" ? q2.correctIndex : Number(q2.correctIndex ?? 0),
           category: q2.category || void 0,
           year: q2.year || void 0,
           explanation: q2.explanation || void 0,

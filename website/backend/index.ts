@@ -3250,6 +3250,7 @@ export const handler = router({
                     id: String(q.id),
                     text: String(q.text || ''),
                     options: Array.isArray(q.options) ? q.options : [],
+                    correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : Number(q.correctIndex ?? 0),
                     category: q.category || undefined,
                     year: q.year || undefined,
                     explanation: q.explanation || undefined,

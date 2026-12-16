@@ -2574,11 +2574,23 @@ export function TeacherPortalView({
                                             Loading questions from pool...
                                         </div>
                                     ) : (
-                                        <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
+                                        <div className="max-h-96 overflow-y-auto space-y-2.5 pr-1">
                                             {poolQuestions
-                                                .filter((q) => !poolSearch || q.text.toLowerCase().includes(poolSearch.toLowerCase()) || (q.category && q.category.toLowerCase().includes(poolSearch.toLowerCase())))
+                                                .filter((q) => {
+                                                    const term = poolSearch.trim().toLowerCase();
+                                                    if (!term) return true;
+                                                    return (
+                                                        String(q.text || '').toLowerCase().includes(term) ||
+                                                        String(q.category || '').toLowerCase().includes(term) ||
+                                                        String(q.year || '').toLowerCase().includes(term) ||
+                                                        (Array.isArray(q.options) &&
+                                                            q.options.some((opt: any) => String(opt || '').toLowerCase().includes(term)))
+                                                    );
+                                                })
                                                 .map((q, idx) => {
                                                     const isChosen = selectedManualQIds.includes(q.id);
+                                                    const opts: string[] = Array.isArray(q.options) ? q.options : [];
+                                                    const correctIdx = typeof q.correctIndex === 'number' ? q.correctIndex : Number(q.correctIndex ?? -1);
                                                     return (
                                                         <div
                                                             key={q.id}
@@ -2587,26 +2599,64 @@ export function TeacherPortalView({
                                                                     prev.includes(q.id) ? prev.filter((x) => x !== q.id) : [...prev, q.id]
                                                                 );
                                                             }}
-                                                            className={`rounded-lg border p-2.5 text-xs transition cursor-pointer ${
+                                                            className={`rounded-lg border p-3 text-xs transition cursor-pointer ${
                                                                 isChosen
-                                                                    ? 'border-[#364c83] bg-indigo-50/70 text-slate-900 font-medium'
-                                                                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                                                                    ? 'border-[#364c83] bg-indigo-50/70 text-slate-900'
+                                                                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                                                             }`}
                                                         >
-                                                            <div className="flex items-start gap-2">
+                                                            <div className="flex items-start gap-2.5">
                                                                 <input
                                                                     type="checkbox"
                                                                     checked={isChosen}
                                                                     readOnly
                                                                     className="mt-0.5 rounded border-slate-300 text-[#364c83] focus:ring-[#364c83]"
                                                                 />
-                                                                <div className="flex-1">
-                                                                    <div className="flex items-center gap-2 text-[10px] text-slate-500 font-bold mb-0.5">
+                                                                <div className="flex-1 min-w-0 space-y-2">
+                                                                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500 font-bold">
                                                                         <span>#{idx + 1}</span>
                                                                         {q.category && <span className="text-[#364c83]">{q.category}</span>}
                                                                         {q.year && <span>WAEC {q.year}</span>}
+                                                                        {q.level && (
+                                                                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                                                                                {/^\d+$/.test(String(q.level)) ? `Basic ${q.level}` : String(q.level)}
+                                                                            </span>
+                                                                        )}
                                                                     </div>
-                                                                    <p className="line-clamp-2">{q.text}</p>
+                                                                    <p className="text-xs font-semibold text-slate-900 leading-relaxed whitespace-pre-wrap">
+                                                                        {q.text}
+                                                                    </p>
+                                                                    {opts.length > 0 && (
+                                                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5">
+                                                                            {opts.map((opt, oIdx) => {
+                                                                                const letter = String.fromCharCode(65 + oIdx);
+                                                                                const isCorrect = oIdx === correctIdx;
+                                                                                return (
+                                                                                    <div
+                                                                                        key={oIdx}
+                                                                                        className={`rounded-md border px-2 py-1 text-[11px] flex items-start gap-1.5 ${
+                                                                                            isCorrect
+                                                                                                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 font-semibold'
+                                                                                                : 'border-slate-200 bg-slate-50/70 text-slate-700'
+                                                                                        }`}
+                                                                                    >
+                                                                                        <span className="font-bold shrink-0">{letter}.</span>
+                                                                                        <span className="break-words">{opt}</span>
+                                                                                        {isCorrect && (
+                                                                                            <span className="ml-auto shrink-0 text-[10px] font-bold text-emerald-700">
+                                                                                                ✓ Answer
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                );
+                                                                            })}
+                                                                        </div>
+                                                                    )}
+                                                                    {q.explanation && (
+                                                                        <p className="text-[11px] text-slate-500 bg-slate-50 rounded px-2 py-1 border border-slate-100">
+                                                                            <span className="font-semibold text-slate-600">Explanation:</span> {q.explanation}
+                                                                        </p>
+                                                                    )}
                                                                 </div>
                                                             </div>
                                                         </div>

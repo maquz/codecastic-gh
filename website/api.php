@@ -5165,6 +5165,7 @@ if ($route === 'teacher/questions/pool' && $method === 'GET') {
             'id' => (string)($q['id'] ?? ''),
             'text' => (string)($q['text'] ?? ''),
             'options' => is_array($q['options'] ?? null) ? $q['options'] : [],
+            'correctIndex' => isset($q['correctIndex']) ? (int)$q['correctIndex'] : 0,
             'category' => $q['category'] ?? null,
             'year' => $q['year'] ?? null,
             'explanation' => $q['explanation'] ?? null,
