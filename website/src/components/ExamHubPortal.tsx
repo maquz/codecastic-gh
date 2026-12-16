@@ -2813,6 +2813,12 @@ function StudentView({
             if (autoBackfill) {
                 queryParts.push(`backfill=true`);
             }
+            if (token) {
+                queryParts.push(`token=${encodeURIComponent(token)}`);
+            }
+            if (user?.id) {
+                queryParts.push(`userId=${encodeURIComponent(user.id)}`);
+            }
             const queryStr = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
 
             let qs: ExamQ[] = [];
@@ -2828,9 +2834,27 @@ function StudentView({
             }
 
             if (qs.length === 0) {
-                const offQs = await getOfflineQuestions(level, s.id, questionLimit);
+                const offQs = await getOfflineQuestions(level, s.id, Math.max(questionLimit * 5, 200));
                 if (offQs.length > 0) {
-                    qs = offQs as ExamQ[];
+                    let seenSet = new Set<string>();
+                    try {
+                        const rawSeen = localStorage.getItem(`codecastic_seen_qs_${user.id}`);
+                        if (rawSeen) {
+                            const parsed = JSON.parse(rawSeen);
+                            if (Array.isArray(parsed)) seenSet = new Set(parsed.map(String));
+                        }
+                    } catch {
+                        // ignore
+                    }
+                    const unseenOff = offQs.filter((q: any) => !seenSet.has(String(q.id)));
+                    const seenOff = offQs.filter((q: any) => seenSet.has(String(q.id)));
+                    if (unseenOff.length >= questionLimit) {
+                        qs = unseenOff as ExamQ[];
+                    } else if (unseenOff.length > 0) {
+                        qs = [...unseenOff, ...seenOff] as ExamQ[];
+                    } else {
+                        qs = offQs as ExamQ[];
+                    }
                     offlineUsed = true;
                 }
             }
@@ -2900,6 +2924,19 @@ function StudentView({
                 ? questions.filter(isQAnswered)
                 : questions;
             const finalQuestions = takenQuestions.length > 0 ? takenQuestions : [questions[index] || questions[0]];
+
+            try {
+                const seenKey = `codecastic_seen_qs_${user.id}`;
+                const existingRaw = localStorage.getItem(seenKey);
+                const existingArr: string[] = existingRaw ? JSON.parse(existingRaw) : [];
+                const nextSet = new Set<string>(Array.isArray(existingArr) ? existingArr.map(String) : []);
+                finalQuestions.forEach((q) => {
+                    if (q?.id) nextSet.add(String(q.id));
+                });
+                localStorage.setItem(seenKey, JSON.stringify(Array.from(nextSet)));
+            } catch {
+                // ignore storage quota errors
+            }
 
             if (navigator.onLine && !isOfflineSession) {
                 try {

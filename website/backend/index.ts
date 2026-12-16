@@ -1993,12 +1993,10 @@ export const handler = router({
                 qMap.set(String(q.id), q);
             }
 
-            let hasCustom = false;
             const questions: any[] = [];
             for (const qid of orderedIds) {
                 const q = qMap.get(qid);
                 if (!q) continue;
-                if (q.isCustom) hasCustom = true;
                 const qType = ['multiple_choice', 'text', 'file_upload'].includes(String(q.type || ''))
                     ? String(q.type)
                     : 'multiple_choice';
@@ -2018,8 +2016,8 @@ export const handler = router({
                 });
             }
 
-            // Shuffle pool-drawn questions, preserve authored sequence for teacher-authored custom quizzes
-            const finalQuestions = hasCustom ? questions : [...questions].sort(() => Math.random() - 0.5);
+            // Always shuffle assigned questions so each student/attempt receives shuffled question numbers
+            const finalQuestions = [...questions].sort(() => Math.random() - 0.5);
 
             return json({
                 ok: true,
@@ -2086,11 +2084,48 @@ export const handler = router({
                 qs = [...qs, ...pool];
             }
 
-            // Shuffle the matching questions so learners receive varied and fresh tests every session
-            qs = [...qs].sort(() => Math.random() - 0.5);
+            // Identify student to track & exclude previously answered questions
+            const reqTok = String(ctx.query?.token || '').trim();
+            const reqUser = reqTok ? await getUserByToken(reqTok) : null;
+            const reqUserId = reqUser ? String(reqUser.id) : String(ctx.query?.userId || '').trim();
 
-            if (limitParam > 0 && qs.length > limitParam) {
-                qs = qs.slice(0, limitParam);
+            const seenSet = new Set<string>();
+            if (reqUserId) {
+                if (reqUser && Array.isArray((reqUser as any).seenQuestionIds)) {
+                    for (const sqid of (reqUser as any).seenQuestionIds) seenSet.add(String(sqid));
+                } else {
+                    const { items: allUsers } = await db.list('users', { limit: 10000 });
+                    const targetU = (allUsers as any[]).find((usr: any) => String(usr.id) === reqUserId);
+                    if (targetU && Array.isArray(targetU.seenQuestionIds)) {
+                        for (const sqid of targetU.seenQuestionIds) seenSet.add(String(sqid));
+                    }
+                }
+                const { items: allResults } = await db.list('results', { limit: 10000 });
+                for (const resItem of allResults as any[]) {
+                    if (String(resItem.userId || '') !== reqUserId) continue;
+                    if (Array.isArray(resItem.details)) {
+                        for (const det of resItem.details) {
+                            const dqid = String(det?.questionId || det?.id || '');
+                            if (dqid) seenSet.add(dqid);
+                        }
+                    }
+                }
+            }
+
+            const unseenQs = qs.filter((q: any) => !seenSet.has(String(q.id || ''))).sort(() => Math.random() - 0.5);
+            const seenQs = qs.filter((q: any) => seenSet.has(String(q.id || ''))).sort(() => Math.random() - 0.5);
+            const unseenRemaining = unseenQs.length;
+
+            if (unseenQs.length > 0) {
+                if (limitParam > 0 && unseenQs.length >= limitParam) {
+                    qs = unseenQs.slice(0, limitParam);
+                } else if (limitParam > 0) {
+                    qs = [...unseenQs, ...seenQs.slice(0, limitParam - unseenQs.length)];
+                } else {
+                    qs = unseenQs;
+                }
+            } else {
+                qs = limitParam > 0 ? seenQs.slice(0, limitParam) : seenQs;
             }
 
             return json({
@@ -2103,6 +2138,7 @@ export const handler = router({
                     year: q.year || undefined,
                     category: q.category || undefined,
                 })),
+                unseenRemaining,
             });
         },
     ],
@@ -2296,6 +2332,17 @@ export const handler = router({
                     createdAt: Date.now(),
                 },
             ]);
+
+            if (user?.id) {
+                const answeredIds = review.map((r: any) => String(r?.id || '')).filter(Boolean);
+                if (answeredIds.length > 0) {
+                    const prevSeen = Array.isArray((user as any).seenQuestionIds)
+                        ? (user as any).seenQuestionIds.map(String)
+                        : [];
+                    const mergedSeen = Array.from(new Set([...prevSeen, ...answeredIds]));
+                    await db.update('users', user.id, { seenQuestionIds: mergedSeen });
+                }
+            }
 
             return json({ score, total, totalQuestions: total, percent, beceGrade, beceGradeValue, beceRemark, review, details: review });
         },
@@ -3305,8 +3352,30 @@ export const handler = router({
                     chosenQIds = explicitQIds.filter((qid: string) => poolSet.has(qid));
                 }
                 if (chosenQIds.length === 0) {
-                    const shuffled = [...pool].sort(() => Math.random() - 0.5);
-                    chosenQIds = shuffled.slice(0, Math.min(reqCount, shuffled.length)).map((q: any) => String(q.id));
+                    const { items: prevAssignments } = await db.list('quiz_assignments', { limit: 1000 });
+                    const usedQSet = new Set<string>();
+                    for (const prevAsgn of prevAssignments as any[]) {
+                        if (String(prevAsgn.subjectId || '') === subId && Array.isArray(prevAsgn.questionIds)) {
+                            const sameScope =
+                                String(prevAsgn.teacherId || '') === String(u.id || '') ||
+                                (u.schoolId && String(prevAsgn.schoolId || '') === String(u.schoolId));
+                            if (sameScope) {
+                                for (const pqid of prevAsgn.questionIds) usedQSet.add(String(pqid));
+                            }
+                        }
+                    }
+                    if (studentIds.length > 0) {
+                        const { items: allUsersForSeen } = await db.list('users', { limit: 10000 });
+                        const studSet = new Set(studentIds.map(String));
+                        for (const usr of allUsersForSeen as any[]) {
+                            if (studSet.has(String(usr.id)) && Array.isArray(usr.seenQuestionIds)) {
+                                for (const sqid of usr.seenQuestionIds) usedQSet.add(String(sqid));
+                            }
+                        }
+                    }
+                    const fresh = pool.filter((q: any) => !usedQSet.has(String(q.id))).sort(() => Math.random() - 0.5);
+                    const reused = pool.filter((q: any) => usedQSet.has(String(q.id))).sort(() => Math.random() - 0.5);
+                    chosenQIds = [...fresh, ...reused].slice(0, Math.min(reqCount, pool.length)).map((q: any) => String(q.id));
                 }
             }
 

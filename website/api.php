@@ -848,10 +848,8 @@ if (preg_match('#^(?:exam/)?assignment/([^/]+)/?$#', $route, $mMatches) && $meth
         }
     }
 
-    // Shuffle pool-drawn questions, but preserve exact order for teacher-authored custom quizzes (e.g. "Use image for Q1-3")
-    if (!$hasCustom) {
-        shuffle($questions);
-    }
+    // Always shuffle assigned questions so each student/attempt receives shuffled question numbers
+    shuffle($questions);
 
     jsonOut([
         'ok' => true,
@@ -933,12 +931,69 @@ if (preg_match('#^exam/([^/]+)/([^/]+)$#', $route, $matches) && strtolower($matc
         }
     }
 
-    // Randomize and shuffle the question pool so learners get fresh, varied questions every session
-    shuffle($filtered);
+    // Identify student to track & exclude previously answered questions
+    $reqToken = trim((string)($_GET['token'] ?? ''));
+    if ($reqToken === '' && !empty($_SERVER['HTTP_AUTHORIZATION']) && preg_match('/Bearer\s+(.+)/i', $_SERVER['HTTP_AUTHORIZATION'], $authM)) {
+        $reqToken = trim($authM[1]);
+    }
+    $reqUser = $reqToken !== '' ? getUserByToken($db, $reqToken) : null;
+    $reqUserId = $reqUser ? (string)$reqUser['id'] : trim((string)($_GET['userId'] ?? ''));
 
-    // Limit questions
-    if ($limitParam > 0 && count($filtered) > $limitParam) {
-        $filtered = array_slice($filtered, 0, $limitParam);
+    $seenSet = [];
+    if ($reqUserId !== '') {
+        if ($reqUser && is_array($reqUser['seenQuestionIds'] ?? null)) {
+            foreach ($reqUser['seenQuestionIds'] as $sqid) {
+                $seenSet[(string)$sqid] = true;
+            }
+        } else {
+            foreach ($db['users'] as $usr) {
+                if ((string)($usr['id'] ?? '') === $reqUserId && is_array($usr['seenQuestionIds'] ?? null)) {
+                    foreach ($usr['seenQuestionIds'] as $sqid) {
+                        $seenSet[(string)$sqid] = true;
+                    }
+                    break;
+                }
+            }
+        }
+        foreach ($db['results'] as $resItem) {
+            if ((string)($resItem['userId'] ?? '') !== $reqUserId) continue;
+            if (is_array($resItem['details'] ?? null)) {
+                foreach ($resItem['details'] as $det) {
+                    $dqid = (string)($det['questionId'] ?? ($det['id'] ?? ''));
+                    if ($dqid !== '') $seenSet[$dqid] = true;
+                }
+            }
+        }
+    }
+
+    // Partition into unseen and previously seen questions so students do not repeat same questions
+    $unseenQs = [];
+    $seenQs = [];
+    foreach ($filtered as $fq) {
+        $fqid = (string)($fq['id'] ?? '');
+        if ($fqid !== '' && isset($seenSet[$fqid])) {
+            $seenQs[] = $fq;
+        } else {
+            $unseenQs[] = $fq;
+        }
+    }
+
+    shuffle($unseenQs);
+    shuffle($seenQs);
+
+    $unseenRemaining = count($unseenQs);
+    if (count($unseenQs) > 0) {
+        if ($limitParam > 0 && count($unseenQs) >= $limitParam) {
+            $filtered = array_slice($unseenQs, 0, $limitParam);
+        } elseif ($limitParam > 0) {
+            // Take all remaining unseen questions first; only fill shortfall from seen if needed
+            $filtered = array_merge($unseenQs, array_slice($seenQs, 0, $limitParam - count($unseenQs)));
+        } else {
+            $filtered = $unseenQs;
+        }
+    } else {
+        // Student has answered every question in this pool; wrap around cleanly with shuffled questions
+        $filtered = $limitParam > 0 ? array_slice($seenQs, 0, $limitParam) : $seenQs;
     }
 
     // Return questions with correctIndex & explanation so interactive client can grade and explain
@@ -957,7 +1012,7 @@ if (preg_match('#^exam/([^/]+)/([^/]+)$#', $route, $matches) && strtolower($matc
         ];
     }
 
-    jsonOut(['questions' => $safeQuestions]);
+    jsonOut(['questions' => $safeQuestions, 'unseenRemaining' => $unseenRemaining]);
 }
 
 // Exam Submit
@@ -1182,6 +1237,25 @@ if ($route === 'exam/submit' && $method === 'POST') {
     ];
 
     $db['results'][] = $resultRecord;
+
+    // Persist seenQuestionIds on the student user record so subsequent quizzes avoid repeating questions
+    if ($userId !== '') {
+        $answeredIds = [];
+        foreach ($details as $det) {
+            $dqid = (string)($det['questionId'] ?? ($det['id'] ?? ''));
+            if ($dqid !== '') $answeredIds[] = $dqid;
+        }
+        if (!empty($answeredIds)) {
+            foreach ($db['users'] as $uIdx => $usr) {
+                if ((string)($usr['id'] ?? '') === $userId) {
+                    $existingSeen = is_array($usr['seenQuestionIds'] ?? null) ? array_map('strval', $usr['seenQuestionIds']) : [];
+                    $db['users'][$uIdx]['seenQuestionIds'] = array_values(array_unique(array_merge($existingSeen, $answeredIds)));
+                    break;
+                }
+            }
+        }
+    }
+
     saveDb($db);
 
     jsonOut([
@@ -5223,8 +5297,41 @@ if ($route === 'teacher/quiz/create' && $method === 'POST') {
             }
         }
 
-        shuffle($candidateIds);
-        $finalQuestionIds = array_slice($candidateIds, 0, $reqCount);
+        // Prioritize questions not yet assigned in previous quizzes by this school/teacher or seen by target students
+        $usedQSet = [];
+        $allAssignments = is_array($db['quiz_assignments'] ?? null) ? $db['quiz_assignments'] : [];
+        foreach ($allAssignments as $prevAsgn) {
+            if ((string)($prevAsgn['subjectId'] ?? '') === $subId && is_array($prevAsgn['questionIds'] ?? null)) {
+                $sameScope = ((string)($prevAsgn['teacherId'] ?? '') === (string)($u['id'] ?? ''))
+                    || ((string)($prevAsgn['schoolId'] ?? '') !== '' && (string)($prevAsgn['schoolId'] ?? '') === (string)($u['schoolId'] ?? ''));
+                if ($sameScope) {
+                    foreach ($prevAsgn['questionIds'] as $pqid) {
+                        $usedQSet[(string)$pqid] = true;
+                    }
+                }
+            }
+        }
+        if (!empty($studentIds)) {
+            $targetStudSet = array_flip($studentIds);
+            foreach ($db['users'] as $usr) {
+                if (isset($targetStudSet[(string)($usr['id'] ?? '')]) && is_array($usr['seenQuestionIds'] ?? null)) {
+                    foreach ($usr['seenQuestionIds'] as $sqid) {
+                        $usedQSet[(string)$sqid] = true;
+                    }
+                }
+            }
+        }
+
+        $freshIds = [];
+        $reusedIds = [];
+        foreach ($candidateIds as $cid) {
+            if (isset($usedQSet[$cid])) $reusedIds[] = $cid;
+            else $freshIds[] = $cid;
+        }
+        shuffle($freshIds);
+        shuffle($reusedIds);
+        $orderedPool = array_merge($freshIds, $reusedIds);
+        $finalQuestionIds = array_slice($orderedPool, 0, $reqCount);
     }
 
     if (empty($finalQuestionIds)) {

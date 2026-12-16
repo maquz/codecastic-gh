@@ -17099,12 +17099,10 @@ var handler = router({
       for (const q2 of allQs) {
         qMap.set(String(q2.id), q2);
       }
-      let hasCustom = false;
       const questions = [];
       for (const qid of orderedIds) {
         const q2 = qMap.get(qid);
         if (!q2) continue;
-        if (q2.isCustom) hasCustom = true;
         const qType = ["multiple_choice", "text", "file_upload"].includes(String(q2.type || "")) ? String(q2.type) : "multiple_choice";
         questions.push({
           id: String(q2.id),
@@ -17121,7 +17119,7 @@ var handler = router({
           year: q2.year || void 0
         });
       }
-      const finalQuestions = hasCustom ? questions : [...questions].sort(() => Math.random() - 0.5);
+      const finalQuestions = [...questions].sort(() => Math.random() - 0.5);
       return json({
         ok: true,
         assignment: {
@@ -17176,9 +17174,44 @@ var handler = router({
         const pool2 = allSubjectLevelQs.filter((q2) => !existingIds.has(q2.id)).sort(() => Math.random() - 0.5).slice(0, needed);
         qs = [...qs, ...pool2];
       }
-      qs = [...qs].sort(() => Math.random() - 0.5);
-      if (limitParam > 0 && qs.length > limitParam) {
-        qs = qs.slice(0, limitParam);
+      const reqTok = String(ctx.query?.token || "").trim();
+      const reqUser = reqTok ? await getUserByToken(reqTok) : null;
+      const reqUserId = reqUser ? String(reqUser.id) : String(ctx.query?.userId || "").trim();
+      const seenSet = /* @__PURE__ */ new Set();
+      if (reqUserId) {
+        if (reqUser && Array.isArray(reqUser.seenQuestionIds)) {
+          for (const sqid of reqUser.seenQuestionIds) seenSet.add(String(sqid));
+        } else {
+          const { items: allUsers } = await db.list("users", { limit: 1e4 });
+          const targetU = allUsers.find((usr) => String(usr.id) === reqUserId);
+          if (targetU && Array.isArray(targetU.seenQuestionIds)) {
+            for (const sqid of targetU.seenQuestionIds) seenSet.add(String(sqid));
+          }
+        }
+        const { items: allResults } = await db.list("results", { limit: 1e4 });
+        for (const resItem of allResults) {
+          if (String(resItem.userId || "") !== reqUserId) continue;
+          if (Array.isArray(resItem.details)) {
+            for (const det of resItem.details) {
+              const dqid = String(det?.questionId || det?.id || "");
+              if (dqid) seenSet.add(dqid);
+            }
+          }
+        }
+      }
+      const unseenQs = qs.filter((q2) => !seenSet.has(String(q2.id || ""))).sort(() => Math.random() - 0.5);
+      const seenQs = qs.filter((q2) => seenSet.has(String(q2.id || ""))).sort(() => Math.random() - 0.5);
+      const unseenRemaining = unseenQs.length;
+      if (unseenQs.length > 0) {
+        if (limitParam > 0 && unseenQs.length >= limitParam) {
+          qs = unseenQs.slice(0, limitParam);
+        } else if (limitParam > 0) {
+          qs = [...unseenQs, ...seenQs.slice(0, limitParam - unseenQs.length)];
+        } else {
+          qs = unseenQs;
+        }
+      } else {
+        qs = limitParam > 0 ? seenQs.slice(0, limitParam) : seenQs;
       }
       return json({
         questions: qs.map((q2) => ({
@@ -17189,7 +17222,8 @@ var handler = router({
           explanation: q2.explanation || "",
           year: q2.year || void 0,
           category: q2.category || void 0
-        }))
+        })),
+        unseenRemaining
       });
     }
   ],
@@ -17355,6 +17389,14 @@ var handler = router({
           createdAt: Date.now()
         }
       ]);
+      if (user?.id) {
+        const answeredIds = review.map((r) => String(r?.id || "")).filter(Boolean);
+        if (answeredIds.length > 0) {
+          const prevSeen = Array.isArray(user.seenQuestionIds) ? user.seenQuestionIds.map(String) : [];
+          const mergedSeen = Array.from(/* @__PURE__ */ new Set([...prevSeen, ...answeredIds]));
+          await db.update("users", user.id, { seenQuestionIds: mergedSeen });
+        }
+      }
       return json({ score, total, totalQuestions: total, percent, beceGrade, beceGradeValue, beceRemark, review, details: review });
     }
   ],
@@ -18212,8 +18254,28 @@ var handler = router({
           chosenQIds = explicitQIds.filter((qid) => poolSet.has(qid));
         }
         if (chosenQIds.length === 0) {
-          const shuffled = [...pool2].sort(() => Math.random() - 0.5);
-          chosenQIds = shuffled.slice(0, Math.min(reqCount, shuffled.length)).map((q2) => String(q2.id));
+          const { items: prevAssignments } = await db.list("quiz_assignments", { limit: 1e3 });
+          const usedQSet = /* @__PURE__ */ new Set();
+          for (const prevAsgn of prevAssignments) {
+            if (String(prevAsgn.subjectId || "") === subId && Array.isArray(prevAsgn.questionIds)) {
+              const sameScope = String(prevAsgn.teacherId || "") === String(u.id || "") || u.schoolId && String(prevAsgn.schoolId || "") === String(u.schoolId);
+              if (sameScope) {
+                for (const pqid of prevAsgn.questionIds) usedQSet.add(String(pqid));
+              }
+            }
+          }
+          if (studentIds.length > 0) {
+            const { items: allUsersForSeen } = await db.list("users", { limit: 1e4 });
+            const studSet = new Set(studentIds.map(String));
+            for (const usr of allUsersForSeen) {
+              if (studSet.has(String(usr.id)) && Array.isArray(usr.seenQuestionIds)) {
+                for (const sqid of usr.seenQuestionIds) usedQSet.add(String(sqid));
+              }
+            }
+          }
+          const fresh = pool2.filter((q2) => !usedQSet.has(String(q2.id))).sort(() => Math.random() - 0.5);
+          const reused = pool2.filter((q2) => usedQSet.has(String(q2.id))).sort(() => Math.random() - 0.5);
+          chosenQIds = [...fresh, ...reused].slice(0, Math.min(reqCount, pool2.length)).map((q2) => String(q2.id));
         }
       }
       if (chosenQIds.length === 0) {
