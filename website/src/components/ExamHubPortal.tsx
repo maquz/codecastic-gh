@@ -3,7 +3,15 @@ import type { FormEvent, ReactNode } from 'react';
 import { api } from '@appdeploy/client';
 import { TRACKS } from '../exams';
 import { navigate } from '../ui';
-import { SchoolAuthModal, SchoolAdminPortalView, TeacherPortalView, isTeacherUser, emitSystemSync } from './SchoolTeacherPortal';
+import {
+    SchoolAuthModal,
+    SchoolAdminPortalView,
+    TeacherPortalView,
+    isTeacherUser,
+    emitSystemSync,
+    getSchoolAvailableLevels,
+    isShsSchoolOnly,
+} from './SchoolTeacherPortal';
 import type { PortalUser } from './SchoolTeacherPortal';
 import SpecialLessonNotesAdmin from './SpecialLessonNotesAdmin';
 import {
@@ -469,12 +477,14 @@ export function GlobalProfileModal({
     user,
     token,
     onLogout,
+    onUserUpdated,
 }: {
     isOpen: boolean;
     onClose: () => void;
     user: any;
     token: string;
     onLogout: () => void;
+    onUserUpdated?: (updatedUser: any) => void;
 }) {
     const [showChangePw, setShowChangePw] = useState<boolean>(false);
     const [candOldPw, setCandOldPw] = useState<string>('');
@@ -484,7 +494,74 @@ export function GlobalProfileModal({
     const [candPwMsg, setCandPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
     const [copiedId, setCopiedId] = useState<boolean>(false);
 
+    // Edit Profile State
+    const [editingProfile, setEditingProfile] = useState<boolean>(false);
+    const [editName, setEditName] = useState<string>('');
+    const [editEmail, setEditEmail] = useState<string>('');
+    const [editPhone, setEditPhone] = useState<string>('');
+    const [editSchoolName, setEditSchoolName] = useState<string>('');
+    const [editGradeLevel, setEditGradeLevel] = useState<string>('');
+    const [editClassSection, setEditClassSection] = useState<string>('');
+    const [savingProfile, setSavingProfile] = useState<boolean>(false);
+    const [profileMsg, setProfileMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+    useEffect(() => {
+        if (isOpen && user) {
+            setEditingProfile(false);
+            setProfileMsg(null);
+        }
+    }, [isOpen, user?.id]);
+
     if (!isOpen || !user) return null;
+
+    const isShs = isShsSchoolOnly(user.schoolName, user.schoolCategory);
+    const availableProfileLevels = getSchoolAvailableLevels(user.schoolName, user.schoolCategory);
+    const displayGradeLabel = (() => {
+        if (isShs && (user.role === 'school_admin' || isTeacherUser(user)) && ['4', '5', '6', '7', '8', '9'].includes(String(user.gradeLevel ?? ''))) {
+            return 'SHS 1 – 3';
+        }
+        return levelLabel(user.gradeLevel);
+    })();
+
+    const startEditProfile = () => {
+        setEditName(user.name || '');
+        setEditEmail(user.email || '');
+        setEditPhone(user.phone || '');
+        setEditSchoolName(user.schoolName || '');
+        const rawLvl = String(user.gradeLevel ?? '');
+        const hasLvl = availableProfileLevels.some((l) => l.id === rawLvl);
+        setEditGradeLevel(hasLvl ? rawLvl : availableProfileLevels[0]?.id || rawLvl);
+        setEditClassSection(user.classSection || '');
+        setProfileMsg(null);
+        setEditingProfile(true);
+    };
+
+    const handleSaveProfile = async (e: FormEvent) => {
+        e.preventDefault();
+        setSavingProfile(true);
+        setProfileMsg(null);
+        try {
+            const res = await api.post('/api/user/profile/update', {
+                token,
+                name: editName.trim(),
+                email: editEmail.trim(),
+                phone: editPhone.trim(),
+                schoolName: user.role === 'school_admin' ? editSchoolName.trim() : undefined,
+                gradeLevel: editGradeLevel || undefined,
+                classSection: editClassSection.trim(),
+            });
+            if (res.data?.user && onUserUpdated) {
+                onUserUpdated(res.data.user);
+            }
+            emitSystemSync('profile');
+            setEditingProfile(false);
+            setProfileMsg({ ok: true, text: 'Profile updated successfully!' });
+        } catch (err: any) {
+            setProfileMsg({ ok: false, text: err?.response?.data?.error || 'Could not update profile.' });
+        } finally {
+            setSavingProfile(false);
+        }
+    };
 
     const handleCandChangePassword = async (e: FormEvent) => {
         e.preventDefault();
@@ -562,59 +639,181 @@ export function GlobalProfileModal({
 
                 {/* Profile Information List */}
                 <div className="mt-4 space-y-2.5 text-xs">
-                    {/* Identity Card */}
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                        <div className="flex items-center justify-between">
-                            <span className="text-slate-500 font-medium">Full Name</span>
-                            <span className="font-bold text-slate-900 text-sm">{user.name}</span>
+                    {profileMsg && (
+                        <div
+                            className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                                profileMsg.ok ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-rose-50 text-rose-800 border border-rose-200'
+                            }`}
+                        >
+                            {profileMsg.text}
                         </div>
-                        {user.email && (
+                    )}
+
+                    {editingProfile ? (
+                        <form onSubmit={handleSaveProfile} className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5">
                             <div className="flex items-center justify-between">
-                                <span className="text-slate-500 font-medium">Email Address</span>
-                                <span className="font-semibold text-slate-700">{user.email}</span>
-                            </div>
-                        )}
-                        <div className="flex items-center justify-between">
-                            <span className="text-slate-500 font-medium">Account Role</span>
-                            <span className="font-semibold text-slate-800 capitalize">{user.role || user.accountType}</span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                            <span className="text-slate-500 font-medium">Account ID / Code</span>
-                            <div className="flex items-center gap-1.5">
-                                <span className="font-mono font-bold text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-200">
-                                    {user.studentCode || user.teacherCode || user.schoolCode || user.id?.slice(0, 8)?.toUpperCase()}
-                                </span>
+                                <span className="font-bold text-[#364c83] text-xs">Edit Profile Details</span>
                                 <button
                                     type="button"
-                                    onClick={handleCopyId}
-                                    className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer shadow-2xs"
+                                    onClick={() => setEditingProfile(false)}
+                                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
                                 >
-                                    {copiedId ? 'Copied!' : 'Copy'}
+                                    Cancel
                                 </button>
                             </div>
-                        </div>
-                    </div>
+                            <div>
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Full Name</label>
+                                <input
+                                    required
+                                    value={editName}
+                                    onChange={(e) => setEditName(e.target.value)}
+                                    className="input text-xs w-full bg-white"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Email Address</label>
+                                <input
+                                    required
+                                    type="email"
+                                    value={editEmail}
+                                    onChange={(e) => setEditEmail(e.target.value)}
+                                    className="input text-xs w-full bg-white"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Phone Number</label>
+                                <input
+                                    value={editPhone}
+                                    onChange={(e) => setEditPhone(e.target.value)}
+                                    placeholder="e.g. 0244-000-000"
+                                    className="input text-xs w-full bg-white"
+                                />
+                            </div>
+                            {user.role === 'school_admin' && (
+                                <div>
+                                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">School / Institution</label>
+                                    <input
+                                        required
+                                        value={editSchoolName}
+                                        onChange={(e) => setEditSchoolName(e.target.value)}
+                                        className="input text-xs w-full bg-white"
+                                    />
+                                </div>
+                            )}
+                            <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Grade Level</label>
+                                    <select
+                                        value={editGradeLevel}
+                                        onChange={(e) => setEditGradeLevel(e.target.value)}
+                                        className="input text-xs w-full bg-white"
+                                    >
+                                        {availableProfileLevels.map((lvl) => (
+                                            <option key={lvl.id} value={lvl.id}>
+                                                {lvl.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Class Section</label>
+                                    <input
+                                        value={editClassSection}
+                                        onChange={(e) => setEditClassSection(e.target.value)}
+                                        placeholder={isShs ? 'e.g. SHS 1A' : 'e.g. Basic 8A'}
+                                        className="input text-xs w-full bg-white"
+                                    />
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-2 pt-1">
+                                <button
+                                    type="submit"
+                                    disabled={savingProfile}
+                                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#364c83] py-2 text-xs font-bold text-white hover:bg-[#1f2d57] disabled:opacity-50 cursor-pointer"
+                                >
+                                    {savingProfile && <Loader2 size={13} className="animate-spin" />}
+                                    Save Profile
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setEditingProfile(false)}
+                                    className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        </form>
+                    ) : (
+                        <>
+                            {/* Identity Card */}
+                            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                                <div className="flex items-center justify-between pb-1 border-b border-slate-200/70">
+                                    <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Account Details</span>
+                                    <button
+                                        type="button"
+                                        onClick={startEditProfile}
+                                        className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#364c83] hover:bg-indigo-50 transition cursor-pointer shadow-2xs"
+                                    >
+                                        Edit Profile
+                                    </button>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                    <span className="text-slate-500 font-medium">Full Name</span>
+                                    <span className="font-bold text-slate-900 text-sm">{user.name}</span>
+                                </div>
+                                {user.email && (
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-slate-500 font-medium">Email Address</span>
+                                        <span className="font-semibold text-slate-700">{user.email}</span>
+                                    </div>
+                                )}
+                                {user.phone && (
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-slate-500 font-medium">Phone Number</span>
+                                        <span className="font-semibold text-slate-700">{user.phone}</span>
+                                    </div>
+                                )}
+                                <div className="flex items-center justify-between">
+                                    <span className="text-slate-500 font-medium">Account Role</span>
+                                    <span className="font-semibold text-slate-800 capitalize">{user.role || user.accountType}</span>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                    <span className="text-slate-500 font-medium">Account ID / Code</span>
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="font-mono font-bold text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-200">
+                                            {user.studentCode || user.teacherCode || user.schoolCode || user.id?.slice(0, 8)?.toUpperCase()}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={handleCopyId}
+                                            className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer shadow-2xs"
+                                        >
+                                            {copiedId ? 'Copied!' : 'Copy'}
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
 
-                    {/* Institution / Academic Assignment Card */}
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                        {user.schoolName && (
-                            <div className="flex items-center justify-between">
-                                <span className="text-slate-500 font-medium">School / Institution</span>
-                                <span className="font-bold text-slate-800">{user.schoolName}</span>
-                            </div>
-                        )}
-                        {user.gradeLevel && (
-                            <div className="flex items-center justify-between">
-                                <span className="text-slate-500 font-medium">Grade Level</span>
-                                <span className="font-semibold text-slate-800">{levelLabel(user.gradeLevel)}</span>
-                            </div>
-                        )}
-                        {user.classSection && (
-                            <div className="flex items-center justify-between">
-                                <span className="text-slate-500 font-medium">Class Section</span>
-                                <span className="font-semibold text-slate-800">{user.classSection}</span>
-                            </div>
-                        )}
+                            {/* Institution / Academic Assignment Card */}
+                            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                                {user.schoolName && (
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-slate-500 font-medium">School / Institution</span>
+                                        <span className="font-bold text-slate-800">{user.schoolName}</span>
+                                    </div>
+                                )}
+                                {user.gradeLevel && (
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-slate-500 font-medium">Grade Level</span>
+                                        <span className="font-semibold text-slate-800">{displayGradeLabel}</span>
+                                    </div>
+                                )}
+                                {user.classSection && (
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-slate-500 font-medium">Class Section</span>
+                                        <span className="font-semibold text-slate-800">{user.classSection}</span>
+                                    </div>
+                                )}
                         {user.assignedSubjects && user.assignedSubjects.length > 0 && (
                             <div className="flex items-start justify-between">
                                 <span className="text-slate-500 font-medium">Assigned Subjects</span>
@@ -644,6 +843,8 @@ export function GlobalProfileModal({
                             </div>
                         )}
                     </div>
+                        </>
+                    )}
 
                     {/* Change Password Collapsible Section */}
                     <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
@@ -1275,6 +1476,7 @@ export default function ExamHubPortal({
                 user={user}
                 token={token}
                 onLogout={handleStudentLogout}
+                onUserUpdated={(updated) => setUser((prev) => ({ ...(prev || {}), ...updated }))}
             />
 
             <SchoolAuthModal

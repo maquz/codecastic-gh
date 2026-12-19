@@ -1881,6 +1881,66 @@ if ($route === 'user/change-password' && $method === 'POST') {
     jsonOut(['ok' => true, 'message' => 'Password changed successfully']);
 }
 
+// Update Own Profile (POST /api/user/profile/update)
+if ($route === 'user/profile/update' && $method === 'POST') {
+    $b = getJsonBody();
+    $u = getUserByToken($db, $b['token'] ?? null);
+    if (!$u) errorOut('Not authorised', 401);
+
+    $uid = (string)$u['id'];
+    $newEmail = isset($b['email']) ? strtolower(trim((string)$b['email'])) : '';
+    if ($newEmail !== '') {
+        if (!filter_var($newEmail, FILTER_VALIDATE_EMAIL)) {
+            errorOut('Please enter a valid email address', 400);
+        }
+        foreach ($db['users'] as $other) {
+            if ((string)($other['id'] ?? '') !== $uid && strtolower(trim((string)($other['email'] ?? ''))) === $newEmail) {
+                errorOut('Another account already uses this email address', 409);
+            }
+        }
+    }
+
+    $updatedUser = null;
+    $newSchoolName = isset($b['schoolName']) ? trim((string)$b['schoolName']) : '';
+    $userSchoolId = (string)($u['schoolId'] ?? '');
+
+    foreach ($db['users'] as &$usr) {
+        if ((string)($usr['id'] ?? '') === $uid) {
+            if (isset($b['name']) && trim((string)$b['name']) !== '') $usr['name'] = trim((string)$b['name']);
+            if ($newEmail !== '') $usr['email'] = $newEmail;
+            if (isset($b['phone'])) $usr['phone'] = trim((string)$b['phone']);
+            if (isset($b['gradeLevel']) && $b['gradeLevel'] !== '') {
+                $norm = normLevel($b['gradeLevel']);
+                if ($norm !== null) $usr['gradeLevel'] = $norm;
+            }
+            if (isset($b['classSection'])) $usr['classSection'] = trim((string)$b['classSection']);
+            if ($newSchoolName !== '' && isSchoolAdminRecord($usr)) {
+                $usr['schoolName'] = $newSchoolName;
+            }
+            $usr['updatedAt'] = round(microtime(true) * 1000);
+            $updatedUser = $usr;
+            break;
+        }
+    }
+    unset($usr);
+
+    if (!$updatedUser) errorOut('User not found', 404);
+
+    if ($newSchoolName !== '' && isSchoolAdminRecord($updatedUser) && $userSchoolId !== '' && !empty($db['schools'])) {
+        foreach ($db['schools'] as &$sc) {
+            if ((string)($sc['id'] ?? '') === $userSchoolId) {
+                $sc['name'] = $newSchoolName;
+                $sc['updatedAt'] = round(microtime(true) * 1000);
+                break;
+            }
+        }
+        unset($sc);
+    }
+
+    saveDb($db);
+    jsonOut(['ok' => true, 'user' => publicUser($updatedUser)]);
+}
+
 // Contact Form
 if ($route === 'contact' && $method === 'POST') {
     $b = getJsonBody();
@@ -4662,21 +4722,29 @@ if ($route === 'school/students/delete' && $method === 'POST') {
 if ($route === 'school/students/update' && $method === 'POST') {
     $b = getJsonBody();
     $u = getUserByToken($db, $b['token'] ?? null);
-    if (!$u || (($u['role'] ?? '') !== 'school_admin' && ($u['role'] ?? '') !== 'admin')) {
+    if (!$u || (!isSchoolAdminRecord($u) && !isAdmin($db, $b['token'] ?? null))) {
         errorOut('Not authorised', 403);
     }
     $schoolId = (string)($u['schoolId'] ?? '');
+    $schoolCode = (string)($u['schoolCode'] ?? '');
+    $schoolName = (string)($u['schoolName'] ?? '');
     $studentId = trim((string)($b['studentId'] ?? ''));
     if ($studentId === '') errorOut('Student ID is required', 400);
 
     $found = false;
     foreach ($db['users'] as &$usr) {
-        if (($usr['id'] ?? '') === $studentId && ($usr['schoolId'] ?? '') === $schoolId) {
+        if (($usr['id'] ?? '') === $studentId && matchesSchool($usr, $schoolId, $schoolCode, $schoolName)) {
             if (isset($b['name']) && trim((string)$b['name']) !== '') $usr['name'] = trim((string)$b['name']);
             if (isset($b['gender'])) $usr['gender'] = trim((string)$b['gender']);
-            if (isset($b['gradeLevel'])) $usr['gradeLevel'] = normLevel($b['gradeLevel']) ?? $usr['gradeLevel'];
+            if (isset($b['gradeLevel']) && $b['gradeLevel'] !== '') $usr['gradeLevel'] = normLevel($b['gradeLevel']) ?? $usr['gradeLevel'];
             if (isset($b['classSection'])) $usr['classSection'] = trim((string)$b['classSection']);
             if (isset($b['studentCode']) && trim((string)$b['studentCode']) !== '') $usr['studentCode'] = trim((string)$b['studentCode']);
+            if (isset($b['dob'])) $usr['dob'] = trim((string)$b['dob']);
+            if (isset($b['guardianName'])) $usr['guardianName'] = trim((string)$b['guardianName']);
+            if (isset($b['guardianEmail'])) $usr['guardianEmail'] = strtolower(trim((string)$b['guardianEmail']));
+            if (isset($b['guardianPhone'])) $usr['guardianPhone'] = trim((string)$b['guardianPhone']);
+            if (isset($b['medicalNotes'])) $usr['medicalNotes'] = trim((string)$b['medicalNotes']);
+            if (isset($b['emergencyContact'])) $usr['emergencyContact'] = trim((string)$b['emergencyContact']);
             if (!empty($b['newPassword']) && strlen($b['newPassword']) >= 6) {
                 $usr['passwordPlain'] = trim((string)$b['newPassword']);
                 $usr['passwordHash'] = password_hash(trim((string)$b['newPassword']), PASSWORD_BCRYPT);

@@ -1766,6 +1766,49 @@ export const handler = router({
         },
     ],
 
+    'POST /api/user/profile/update': [
+        async (ctx) => {
+            const b = (ctx.body || {}) as any;
+            const u = await getUserByToken(b.token);
+            if (!u) return error('Not authorised', 401);
+
+            const { items: users } = await db.list('users', { limit: 10000 });
+            const newEmail = b.email !== undefined ? String(b.email).trim().toLowerCase() : '';
+            if (newEmail) {
+                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+                    return error('Please enter a valid email address', 400);
+                }
+                const dup = (users as any[]).find(
+                    (other: any) => String(other.id) !== String(u.id) && String(other.email || '').trim().toLowerCase() === newEmail
+                );
+                if (dup) return error('Another account already uses this email address', 409);
+            }
+
+            const updates: any = { updatedAt: Date.now() };
+            if (b.name && String(b.name).trim()) updates.name = String(b.name).trim();
+            if (newEmail) updates.email = newEmail;
+            if (b.phone !== undefined) updates.phone = String(b.phone).trim();
+            if (b.gradeLevel !== undefined && b.gradeLevel !== '') {
+                const norm = normLevel(b.gradeLevel);
+                if (norm !== null) updates.gradeLevel = norm;
+            }
+            if (b.classSection !== undefined) updates.classSection = String(b.classSection).trim();
+            const newSchoolName = b.schoolName !== undefined ? String(b.schoolName).trim() : '';
+            if (newSchoolName && isSchoolAdminRecord(u)) {
+                updates.schoolName = newSchoolName;
+            }
+
+            await db.update('users', u.id, updates);
+
+            if (newSchoolName && isSchoolAdminRecord(u) && u.schoolId) {
+                await db.update('schools', String(u.schoolId), { name: newSchoolName, updatedAt: Date.now() });
+            }
+
+            const updatedUser = { ...u, ...updates };
+            return json({ ok: true, user: publicUser(updatedUser) });
+        },
+    ],
+
     // ---------- Website: Contact Form & Staff Inbox ----------
     'POST /api/contact': [
         async (ctx) => {
@@ -2770,21 +2813,29 @@ export const handler = router({
         async (ctx) => {
             const b = (ctx.body || {}) as any;
             const u = await getUserByToken(b.token);
-            if (!u || !['school_admin', 'admin'].includes(u.role)) return error('Not authorised', 403);
+            if (!u || (!isSchoolAdminRecord(u) && !['school_admin', 'admin'].includes(u.role))) return error('Not authorised', 403);
             const schoolId = String(u.schoolId || '');
+            const schoolCode = String(u.schoolCode || '');
+            const schoolName = String(u.schoolName || '');
             const studentId = String(b.studentId || '').trim();
             if (!studentId) return error('Student ID is required', 400);
 
             const { items: users } = await db.list('users', { limit: 5000 });
-            const target = users.find((usr: any) => usr.id === studentId && String(usr.schoolId) === schoolId);
+            const target = users.find((usr: any) => usr.id === studentId && matchesSchool(usr, schoolId, schoolCode, schoolName));
             if (!target) return error('Student not found in your school', 404);
 
             const updates: any = { updatedAt: Date.now() };
             if (b.name && String(b.name).trim()) updates.name = String(b.name).trim();
             if (b.gender !== undefined) updates.gender = String(b.gender).trim();
-            if (b.gradeLevel !== undefined) updates.gradeLevel = b.gradeLevel;
+            if (b.gradeLevel !== undefined && b.gradeLevel !== '') updates.gradeLevel = normLevel(b.gradeLevel) ?? b.gradeLevel;
             if (b.classSection !== undefined) updates.classSection = String(b.classSection).trim();
             if (b.studentCode && String(b.studentCode).trim()) updates.studentCode = String(b.studentCode).trim();
+            if (b.dob !== undefined) updates.dob = String(b.dob).trim();
+            if (b.guardianName !== undefined) updates.guardianName = String(b.guardianName).trim();
+            if (b.guardianEmail !== undefined) updates.guardianEmail = String(b.guardianEmail).trim().toLowerCase();
+            if (b.guardianPhone !== undefined) updates.guardianPhone = String(b.guardianPhone).trim();
+            if (b.medicalNotes !== undefined) updates.medicalNotes = String(b.medicalNotes).trim();
+            if (b.emergencyContact !== undefined) updates.emergencyContact = String(b.emergencyContact).trim();
             if (b.newPassword && String(b.newPassword).length >= 6) {
                 updates.passwordPlain = String(b.newPassword);
                 updates.passwordHash = hashPassword(String(b.newPassword));

@@ -9,6 +9,9 @@ import {
     mergeSchoolSubjects,
     emitSystemSync,
     subscribeSystemSync,
+    getSchoolAvailableLevels,
+    isShsSchoolOnly,
+    isBasicSchoolOnly,
 } from './SchoolTeacherPortal';
 import {
     School,
@@ -857,6 +860,8 @@ export default function SchoolHubPortal() {
                         <SisModule
                             hubRole={hubRole}
                             token={token}
+                            user={user}
+                            school={school}
                             sisData={sisData}
                             availableSubjects={availableSubjects}
                             onRefresh={() => loadAllData(token, hubRole)}
@@ -1181,15 +1186,26 @@ function StatCard({
 /* ================================================================== */
 /* MODULE 2: Student Information System (SIS) & People                */
 /* ================================================================== */
-function SisModule({ hubRole, token, sisData, availableSubjects = SUBJECT_LIST, onRefresh, flash }: any) {
+function SisModule({ hubRole, token, user, school, sisData, availableSubjects = SUBJECT_LIST, onRefresh, flash }: any) {
     const [tab, setTab] = useState<'students' | 'teachers' | 'parents'>('students');
     const [search, setSearch] = useState('');
     const [busy, setBusy] = useState(false);
 
+    const schoolNameStr = school?.name || user?.schoolName;
+    const schoolCatStr = school?.category || user?.schoolCategory;
+    const isShsSchool = isShsSchoolOnly(schoolNameStr, schoolCatStr);
+    const isBasicSchool = isBasicSchoolOnly(schoolNameStr, schoolCatStr);
+    const availableLevels = useMemo(
+        () => getSchoolAvailableLevels(schoolNameStr, schoolCatStr),
+        [schoolNameStr, schoolCatStr]
+    );
+    const defaultLevelId = isShsSchool ? 'SHS 1' : '8';
+    const defaultSectionStr = isShsSchool ? 'SHS 1A' : 'Basic 8A';
+
     // Admit student form (Principal only)
     const [sName, setSName] = useState('');
-    const [sLevel, setSLevel] = useState('8');
-    const [sSection, setSSection] = useState('Basic 8A');
+    const [sLevel, setSLevel] = useState(defaultLevelId);
+    const [sSection, setSSection] = useState(defaultSectionStr);
     const [sGender, setSGender] = useState('Male');
     const [sDob, setSDob] = useState('');
     const [sGuardianName, setSGuardianName] = useState('');
@@ -1198,12 +1214,40 @@ function SisModule({ hubRole, token, sisData, availableSubjects = SUBJECT_LIST, 
     const [sMedical, setSMedical] = useState('');
     const [sEmergency, setSEmergency] = useState('');
 
+    // Edit student form (Principal only)
+    const [editingStudent, setEditingStudent] = useState<any | null>(null);
+    const [editSName, setEditSName] = useState('');
+    const [editSLevel, setEditSLevel] = useState(defaultLevelId);
+    const [editSSection, setEditSSection] = useState('');
+    const [editSGender, setEditSGender] = useState('Male');
+    const [editSCode, setEditSCode] = useState('');
+    const [editSDob, setEditSDob] = useState('');
+    const [editSGuardianName, setEditSGuardianName] = useState('');
+    const [editSGuardianEmail, setEditSGuardianEmail] = useState('');
+    const [editSGuardianPhone, setEditSGuardianPhone] = useState('');
+    const [editSMedical, setEditSMedical] = useState('');
+    const [editSEmergency, setEditSEmergency] = useState('');
+    const [editSPassword, setEditSPassword] = useState('');
+    const [savingStudentEdit, setSavingStudentEdit] = useState(false);
+
     // Add teacher form (Principal only)
     const [tName, setTName] = useState('');
     const [tEmail, setTEmail] = useState('');
     const [tPhone, setTPhone] = useState('');
     const [tSubjects, setTSubjects] = useState<string[]>(['Mathematics']);
-    const [tLevels, setTLevels] = useState<(number | string)[]>([8]);
+    const [tLevels, setTLevels] = useState<(number | string)[]>([isShsSchool ? 'SHS 1' : 8]);
+
+    useEffect(() => {
+        if (isShsSchool) {
+            setSLevel((prev) => (['4', '5', '6', '7', '8', '9'].includes(String(prev)) ? 'SHS 1' : prev));
+            setSSection((prev) => (prev === 'Basic 8A' ? 'SHS 1A' : prev));
+            setTLevels((prev) => (prev.length === 1 && String(prev[0]) === '8' ? ['SHS 1'] : prev));
+        } else if (isBasicSchool) {
+            setSLevel((prev) => (String(prev).startsWith('SHS') ? '8' : prev));
+            setSSection((prev) => (prev === 'SHS 1A' ? 'Basic 8A' : prev));
+            setTLevels((prev) => (prev.length === 1 && String(prev[0]) === 'SHS 1' ? [8] : prev));
+        }
+    }, [isShsSchool, isBasicSchool]);
 
     // Edit teacher form (Principal only)
     const [editingTeacher, setEditingTeacher] = useState<any | null>(null);
@@ -1250,6 +1294,68 @@ function SisModule({ hubRole, token, sisData, availableSubjects = SUBJECT_LIST, 
             flash(false, errMsg(err, 'Could not admit student.'));
         } finally {
             setBusy(false);
+        }
+    };
+
+    const startEditStudent = (s: any) => {
+        setEditingStudent(s);
+        setEditSName(s.name || '');
+        const rawLvl = String(s.gradeLevel ?? '');
+        const validLvl = availableLevels.some((l) => l.id === rawLvl) ? rawLvl : defaultLevelId;
+        setEditSLevel(validLvl);
+        setEditSSection(s.classSection || '');
+        setEditSGender(s.gender === 'Female' ? 'Female' : 'Male');
+        setEditSCode(s.studentCode || '');
+        setEditSDob(s.dob || '');
+        setEditSGuardianName(s.guardianName || '');
+        setEditSGuardianEmail(s.guardianEmail || '');
+        setEditSGuardianPhone(s.guardianPhone || '');
+        setEditSMedical(s.medicalNotes || '');
+        setEditSEmergency(s.emergencyContact || '');
+        setEditSPassword('');
+    };
+
+    const saveEditStudent = async (e: FormEvent) => {
+        e.preventDefault();
+        if (!editingStudent) return;
+        setSavingStudentEdit(true);
+        try {
+            await api.post('/api/school/students/update', {
+                token,
+                studentId: editingStudent.id,
+                name: editSName.trim(),
+                gender: editSGender,
+                gradeLevel: editSLevel,
+                classSection: editSSection.trim(),
+                studentCode: editSCode.trim(),
+                dob: editSDob,
+                guardianName: editSGuardianName.trim(),
+                guardianEmail: editSGuardianEmail.trim(),
+                guardianPhone: editSGuardianPhone.trim(),
+                medicalNotes: editSMedical.trim(),
+                emergencyContact: editSEmergency.trim(),
+                newPassword: editSPassword.trim() || undefined,
+            });
+            flash(true, `Student "${editSName.trim()}" updated successfully.`);
+            setEditingStudent(null);
+            emitSystemSync('student');
+            onRefresh();
+        } catch (err) {
+            flash(false, errMsg(err, 'Could not update student details.'));
+        } finally {
+            setSavingStudentEdit(false);
+        }
+    };
+
+    const deleteStudent = async (s: any) => {
+        if (!confirm(`Remove student "${s.name}" from your school?`)) return;
+        try {
+            await api.post('/api/school/students/delete', { token, studentId: s.id });
+            flash(true, `Student "${s.name}" removed.`);
+            emitSystemSync('student');
+            onRefresh();
+        } catch (err) {
+            flash(false, errMsg(err, 'Could not remove student.'));
         }
     };
 
@@ -1410,14 +1516,11 @@ function SisModule({ hubRole, token, sisData, availableSubjects = SUBJECT_LIST, 
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         <input required value={sName} onChange={(e) => setSName(e.target.value)} placeholder="Student Full Name *" className="input" />
                         <select value={sLevel} onChange={(e) => setSLevel(e.target.value)} className="input">
-                            {[4, 5, 6, 7, 8, 9].map((n) => (
-                                <option key={n} value={String(n)}>Basic {n}</option>
+                            {availableLevels.map((lvl) => (
+                                <option key={lvl.id} value={lvl.id}>{lvl.label}</option>
                             ))}
-                            <option value="SHS 1">SHS 1</option>
-                            <option value="SHS 2">SHS 2</option>
-                            <option value="SHS 3">SHS 3</option>
                         </select>
-                        <input value={sSection} onChange={(e) => setSSection(e.target.value)} placeholder="Class / Section (e.g. Basic 8A)" className="input" />
+                        <input value={sSection} onChange={(e) => setSSection(e.target.value)} placeholder={`Class / Section (e.g. ${defaultSectionStr})`} className="input" />
                         <select value={sGender} onChange={(e) => setSGender(e.target.value)} className="input">
                             <option value="Male">Male</option>
                             <option value="Female">Female</option>
@@ -1470,18 +1573,18 @@ function SisModule({ hubRole, token, sisData, availableSubjects = SUBJECT_LIST, 
                     </div>
                     <div className="text-[11px] font-semibold text-slate-600">Assigned Grade Levels (controls Special Lesson Notes access):</div>
                     <div className="flex flex-wrap gap-1.5">
-                        {([4, 5, 6, 7, 8, 9, 'SHS 1', 'SHS 2', 'SHS 3'] as (number | string)[]).map((lvl) => {
-                            const active = tLevels.includes(lvl);
+                        {availableLevels.map((lvl) => {
+                            const active = tLevels.map(String).includes(lvl.id);
                             return (
                                 <button
-                                    key={String(lvl)}
+                                    key={lvl.id}
                                     type="button"
-                                    onClick={() => setTLevels((prev) => (active ? prev.filter((x) => x !== lvl) : [...prev, lvl]))}
+                                    onClick={() => setTLevels((prev) => (active ? prev.filter((x) => String(x) !== lvl.id) : [...prev, lvl.id]))}
                                     className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border ${
                                         active ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200'
                                     }`}
                                 >
-                                    {typeof lvl === 'number' ? `Basic ${lvl}` : lvl}
+                                    {lvl.label}
                                 </button>
                             );
                         })}
@@ -1526,46 +1629,130 @@ function SisModule({ hubRole, token, sisData, availableSubjects = SUBJECT_LIST, 
 
             {/* Lists */}
             {tab === 'students' && (
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
-                    {sisData.students.length > 1 && (
-                        <input
-                            value={search}
-                            onChange={(e) => setSearch(e.target.value)}
-                            placeholder="Search students by name, ID, class, or guardian..."
-                            className="input max-w-md"
-                        />
-                    )}
-                    <div className="grid gap-3 md:grid-cols-2">
-                        {filteredStudents.map((s: any) => (
-                            <div key={s.id} className="rounded-xl border border-slate-200 p-4 space-y-2">
-                                <div className="flex items-start justify-between gap-2">
-                                    <div>
-                                        <div className="text-sm font-bold text-slate-900">{s.name}</div>
-                                        <div className="text-xs text-slate-500">
-                                            {s.classSection || `Basic ${s.gradeLevel}`} · ID: <span className="font-mono font-semibold">{s.studentCode || '—'}</span>
-                                        </div>
-                                    </div>
-                                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                                        {s.gender || 'Student'}
-                                    </span>
-                                </div>
-                                <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 pt-1 border-t border-slate-100">
-                                    <div><strong>Guardian:</strong> {s.guardianName || '—'}</div>
-                                    <div><strong>Guardian Phone:</strong> {s.guardianPhone || '—'}</div>
-                                    <div><strong>DOB:</strong> {s.dob || '—'}</div>
-                                    <div><strong>Admitted:</strong> {s.admissionDate || fmtDate(s.createdAt)}</div>
-                                </div>
-                                {(s.medicalNotes || s.emergencyContact) && (
-                                    <div className="rounded-lg bg-rose-50/70 border border-rose-200/70 p-2.5 text-[11px] text-rose-900 space-y-0.5">
-                                        <div className="font-bold flex items-center gap-1">
-                                            <HeartPulse size={12} /> Medical &amp; Emergency Notes
-                                        </div>
-                                        {s.medicalNotes && <div><strong>Medical:</strong> {s.medicalNotes}</div>}
-                                        {s.emergencyContact && <div><strong>Emergency:</strong> {s.emergencyContact}</div>}
-                                    </div>
-                                )}
+                <div className="space-y-4">
+                    {hubRole === 'principal' && editingStudent && (
+                        <form
+                            onSubmit={saveEditStudent}
+                            className="rounded-2xl border-2 border-[#364c83]/30 bg-indigo-50/30 p-5 shadow-2xs space-y-3"
+                        >
+                            <div className="flex items-center justify-between gap-2">
+                                <h3 className="text-sm font-bold text-slate-900">
+                                    Edit Student: {editingStudent.name}
+                                </h3>
+                                <button
+                                    type="button"
+                                    onClick={() => setEditingStudent(null)}
+                                    className="rounded-lg p-1 text-slate-500 hover:bg-slate-200/60 hover:text-slate-800"
+                                    title="Cancel editing"
+                                >
+                                    <X size={16} />
+                                </button>
                             </div>
-                        ))}
+                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                <input required value={editSName} onChange={(e) => setEditSName(e.target.value)} placeholder="Student Full Name *" className="input bg-white" />
+                                <select value={editSLevel} onChange={(e) => setEditSLevel(e.target.value)} className="input bg-white">
+                                    {availableLevels.map((lvl) => (
+                                        <option key={lvl.id} value={lvl.id}>{lvl.label}</option>
+                                    ))}
+                                </select>
+                                <input value={editSSection} onChange={(e) => setEditSSection(e.target.value)} placeholder={`Class / Section (e.g. ${defaultSectionStr})`} className="input bg-white" />
+                                <select value={editSGender} onChange={(e) => setEditSGender(e.target.value)} className="input bg-white">
+                                    <option value="Male">Male</option>
+                                    <option value="Female">Female</option>
+                                </select>
+                                <input value={editSCode} onChange={(e) => setEditSCode(e.target.value)} placeholder="Student ID / Code" className="input bg-white font-mono" />
+                                <input type="date" value={editSDob} onChange={(e) => setEditSDob(e.target.value)} className="input bg-white" title="Date of Birth" />
+                                <input value={editSGuardianName} onChange={(e) => setEditSGuardianName(e.target.value)} placeholder="Guardian Full Name" className="input bg-white" />
+                                <input type="email" value={editSGuardianEmail} onChange={(e) => setEditSGuardianEmail(e.target.value)} placeholder="Guardian Email" className="input bg-white" />
+                                <input value={editSGuardianPhone} onChange={(e) => setEditSGuardianPhone(e.target.value)} placeholder="Guardian Phone" className="input bg-white" />
+                                <input value={editSMedical} onChange={(e) => setEditSMedical(e.target.value)} placeholder="Medical notes / allergies" className="input bg-white" />
+                                <input value={editSEmergency} onChange={(e) => setEditSEmergency(e.target.value)} placeholder="Emergency contact" className="input bg-white" />
+                                <input value={editSPassword} onChange={(e) => setEditSPassword(e.target.value)} placeholder="New Password (optional)" className="input bg-white" />
+                            </div>
+                            <div className="flex items-center gap-2 pt-1">
+                                <button
+                                    type="submit"
+                                    disabled={savingStudentEdit}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#364c83] px-4 py-2 text-xs font-bold text-white hover:bg-[#1f2d57] disabled:opacity-50"
+                                >
+                                    {savingStudentEdit && <Loader2 size={13} className="animate-spin" />}
+                                    Save Student Changes
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setEditingStudent(null)}
+                                    className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
+                    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
+                        {sisData.students.length > 1 && (
+                            <input
+                                value={search}
+                                onChange={(e) => setSearch(e.target.value)}
+                                placeholder="Search students by name, ID, class, or guardian..."
+                                className="input max-w-md"
+                            />
+                        )}
+                        <div className="grid gap-3 md:grid-cols-2">
+                            {filteredStudents.map((s: any) => (
+                                <div key={s.id} className="rounded-xl border border-slate-200 p-4 space-y-2">
+                                    <div className="flex items-start justify-between gap-2">
+                                        <div className="min-w-0">
+                                            <div className="text-sm font-bold text-slate-900 truncate">{s.name}</div>
+                                            <div className="text-xs text-slate-500">
+                                                {s.classSection || (/^\d+$/.test(String(s.gradeLevel || '')) ? `Basic ${s.gradeLevel}` : String(s.gradeLevel || defaultLevelId))} · ID: <span className="font-mono font-semibold">{s.studentCode || '—'}</span>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                                {s.gender || 'Student'}
+                                            </span>
+                                            {hubRole === 'principal' && (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => startEditStudent(s)}
+                                                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#364c83] hover:border-indigo-200"
+                                                        title="Edit student details"
+                                                    >
+                                                        <Edit3 size={12} />
+                                                        Edit
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => deleteStudent(s)}
+                                                        className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                                        title="Remove student"
+                                                    >
+                                                        <Trash2 size={13} />
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 pt-1 border-t border-slate-100">
+                                        <div><strong>Guardian:</strong> {s.guardianName || '—'}</div>
+                                        <div><strong>Guardian Phone:</strong> {s.guardianPhone || '—'}</div>
+                                        <div><strong>DOB:</strong> {s.dob || '—'}</div>
+                                        <div><strong>Admitted:</strong> {s.admissionDate || fmtDate(s.createdAt)}</div>
+                                    </div>
+                                    {(s.medicalNotes || s.emergencyContact) && (
+                                        <div className="rounded-lg bg-rose-50/70 border border-rose-200/70 p-2.5 text-[11px] text-rose-900 space-y-0.5">
+                                            <div className="font-bold flex items-center gap-1">
+                                                <HeartPulse size={12} /> Medical &amp; Emergency Notes
+                                            </div>
+                                            {s.medicalNotes && <div><strong>Medical:</strong> {s.medicalNotes}</div>}
+                                            {s.emergencyContact && <div><strong>Emergency:</strong> {s.emergencyContact}</div>}
+                                        </div>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
                     </div>
                 </div>
             )}
@@ -1645,17 +1832,17 @@ function SisModule({ hubRole, token, sisData, availableSubjects = SUBJECT_LIST, 
                             </div>
                             <div className="text-[11px] font-semibold text-slate-600">Assigned Grade Levels:</div>
                             <div className="flex flex-wrap gap-1.5">
-                                {([4, 5, 6, 7, 8, 9, 'SHS 1', 'SHS 2', 'SHS 3'] as (number | string)[]).map((lvl) => {
-                                    const active = editTLevels.map(String).includes(String(lvl));
+                                {availableLevels.map((lvl) => {
+                                    const active = editTLevels.map(String).includes(lvl.id);
                                     return (
                                         <button
-                                            key={String(lvl)}
+                                            key={lvl.id}
                                             type="button"
                                             onClick={() =>
                                                 setEditTLevels((prev) =>
                                                     active
-                                                        ? prev.filter((x) => String(x) !== String(lvl))
-                                                        : [...prev, lvl]
+                                                        ? prev.filter((x) => String(x) !== lvl.id)
+                                                        : [...prev, lvl.id]
                                                 )
                                             }
                                             className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border ${
@@ -1664,7 +1851,7 @@ function SisModule({ hubRole, token, sisData, availableSubjects = SUBJECT_LIST, 
                                                     : 'bg-white text-slate-600 border-slate-200'
                                             }`}
                                         >
-                                            {typeof lvl === 'number' ? `Basic ${lvl}` : lvl}
+                                            {lvl.label}
                                         </button>
                                     );
                                 })}
@@ -1945,6 +2132,8 @@ function AcademicsModule({
     const canManage = hubRole === 'principal' || hubRole === 'teacher';
     const [subTab, setSubTab] = useState<'gradebook' | 'timetable' | 'materials'>('gradebook');
     const [busy, setBusy] = useState(false);
+    const isShsAcad = isShsSchoolOnly(school?.name || user?.schoolName, school?.category || user?.schoolCategory);
+    const defaultAcadClass = isShsAcad ? 'SHS 1A' : 'Basic 8A';
 
     // Grade entry
     const [gStudentId, setGStudentId] = useState(students[0]?.id || '');
@@ -1958,14 +2147,21 @@ function AcademicsModule({
     const [ttStart, setTtStart] = useState('08:00');
     const [ttEnd, setTtEnd] = useState('09:00');
     const [ttSubj, setTtSubj] = useState('Mathematics');
-    const [ttClass, setTtClass] = useState('Basic 8A');
+    const [ttClass, setTtClass] = useState(defaultAcadClass);
     const [ttRoom, setTtRoom] = useState('Room 101');
 
     // Material / assignment entry
     const [mType, setMType] = useState<'material' | 'assignment'>('material');
     const [mTitle, setMTitle] = useState('');
     const [mSubj, setMSubj] = useState('Mathematics');
-    const [mClass, setMClass] = useState('Basic 8A');
+    const [mClass, setMClass] = useState(defaultAcadClass);
+
+    useEffect(() => {
+        if (isShsAcad) {
+            setTtClass((prev) => (prev === 'Basic 8A' ? 'SHS 1A' : prev));
+            setMClass((prev) => (prev === 'Basic 8A' ? 'SHS 1A' : prev));
+        }
+    }, [isShsAcad]);
     const [mDesc, setMDesc] = useState('');
     const [mUrl, setMUrl] = useState('');
     const [mDue, setMDue] = useState('');
@@ -2899,11 +3095,12 @@ function LessonHubModule({ hubRole, isSystemSuperAdmin, user, token, school, les
     const [filterSubject, setFilterSubject] = useState('All');
     const [filterSpecialLevel, setFilterSpecialLevel] = useState('All');
     const [busy, setBusy] = useState(false);
+    const isShsLesson = isShsSchoolOnly(school?.name || user?.schoolName, school?.category || user?.schoolCategory);
 
     // Lesson plan form state
     const [week, setWeek] = useState('Week 6');
     const [subject, setSubject] = useState('Mathematics');
-    const [classSection, setClassSection] = useState('Basic 8A');
+    const [classSection, setClassSection] = useState(isShsLesson ? 'SHS 1A' : 'Basic 8A');
     const [duration, setDuration] = useState('60 mins');
     const [strand, setStrand] = useState('');
     const [subStrand, setSubStrand] = useState('');

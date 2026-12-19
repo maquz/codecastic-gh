@@ -137,8 +137,8 @@ export const ALL_POSSIBLE_LEVELS = [
 
 export function isBasicSchoolOnly(schoolName?: string, category?: string): boolean {
     const cat = String(category || '').trim().toLowerCase();
-    if (cat === 'basic') return true;
-    if (cat === 'shs' || cat === 'combined') return false;
+    if (cat === 'basic' || cat === 'bece' || cat === 'jhs' || cat === 'primary') return true;
+    if (cat === 'shs' || cat === 'senior high' || cat === 'senior_high' || cat === 'wassce' || cat === 'combined') return false;
     const name = String(schoolName || '').toLowerCase();
     if (name.includes('shs') || name.includes('senior high') || name.includes('combined')) return false;
     if (name.includes('jhs') || name.includes('junior high') || name.includes('basic') || name.includes('primary') || name.includes('preparatory') || name.includes('prep')) {
@@ -149,8 +149,8 @@ export function isBasicSchoolOnly(schoolName?: string, category?: string): boole
 
 export function isShsSchoolOnly(schoolName?: string, category?: string): boolean {
     const cat = String(category || '').trim().toLowerCase();
-    if (cat === 'shs') return true;
-    if (cat === 'basic' || cat === 'combined') return false;
+    if (cat === 'shs' || cat === 'senior high' || cat === 'senior_high' || cat === 'wassce') return true;
+    if (cat === 'basic' || cat === 'bece' || cat === 'jhs' || cat === 'primary' || cat === 'combined') return false;
     const name = String(schoolName || '').toLowerCase();
     if (name.includes('basic') || name.includes('jhs') || name.includes('junior high') || name.includes('primary')) return false;
     if (name.includes('shs') || name.includes('senior high')) return true;
@@ -238,6 +238,17 @@ export function mergeSchoolSubjects(
 
     for (const b of base) addName(b);
 
+    const legacyBasicOnly = new Set([
+        'career technology',
+        'computing',
+        'history',
+        'religious & moral education (rme)',
+        'creative arts & design',
+        'ghanaian language',
+        'french',
+        'our world our people (owop)',
+    ]);
+
     for (const s of catalogSubjects || []) {
         const name = String(s?.name || '').trim();
         if (!name) continue;
@@ -247,13 +258,13 @@ export function mergeSchoolSubjects(
         if (basicOnly) {
             if (cats.length > 0) {
                 if (!cats.includes('basic')) continue;
-            } else if (lower === 'professional studies') {
+            } else if (lower === 'professional studies' || lower === 'ict' || lower.includes('information and communications technology')) {
                 continue;
             }
         } else if (shsOnly) {
             if (cats.length > 0) {
                 if (!cats.includes('shs')) continue;
-            } else if (lower === 'professional studies') {
+            } else if (lower === 'professional studies' || legacyBasicOnly.has(lower)) {
                 continue;
             }
         } else {
