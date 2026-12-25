@@ -842,6 +842,9 @@ if (preg_match('#^(?:exam/)?assignment/([^/]+)/?$#', $route, $mMatches) && $meth
                 'longAnswer' => !empty($q['longAnswer']),
                 'allowedFileTypes' => !empty($q['allowedFileTypes']) ? (string)$q['allowedFileTypes'] : 'any',
                 'explanation' => (string)($q['explanation'] ?? ''),
+                'passage' => !empty($q['passage']) ? (string)$q['passage'] : null,
+                'passageTitle' => !empty($q['passageTitle']) ? (string)$q['passageTitle'] : null,
+                'passageType' => !empty($q['passageType']) ? (string)$q['passageType'] : null,
                 'category' => $q['category'] ?? null,
                 'year' => $q['year'] ?? null
             ];
@@ -996,6 +999,46 @@ if (preg_match('#^exam/([^/]+)/([^/]+)$#', $route, $matches) && strtolower($matc
         $filtered = $limitParam > 0 ? array_slice($seenQs, 0, $limitParam) : $seenQs;
     }
 
+    // Keep passage/story/poem question groups intact: if any selected question belongs to a passage,
+    // pull all sibling questions for that passage and keep them consecutive so all (e.g. 4) appear together.
+    $passageKeyOf = function($q) {
+        $p = strtolower(preg_replace('/\s+/', ' ', trim((string)($q['passage'] ?? ''))));
+        $pt = strtolower(preg_replace('/\s+/', ' ', trim((string)($q['passageTitle'] ?? ''))));
+        if ($p === '' && $pt === '') return '';
+        return $pt . '|' . $p;
+    };
+    $poolByPassage = [];
+    foreach ($allQs as $aq) {
+        $pk = $passageKeyOf($aq);
+        if ($pk !== '') {
+            if (!isset($poolByPassage[$pk])) $poolByPassage[$pk] = [];
+            $poolByPassage[$pk][] = $aq;
+        }
+    }
+    $groupedFiltered = [];
+    $includedIds = [];
+    $includedPassages = [];
+    foreach ($filtered as $fq) {
+        $fid = (string)($fq['id'] ?? '');
+        if ($fid !== '' && isset($includedIds[$fid])) continue;
+        $pk = $passageKeyOf($fq);
+        if ($pk !== '' && isset($poolByPassage[$pk])) {
+            if (isset($includedPassages[$pk])) continue;
+            $includedPassages[$pk] = true;
+            foreach ($poolByPassage[$pk] as $sib) {
+                $sid = (string)($sib['id'] ?? '');
+                if ($sid !== '' && !isset($includedIds[$sid])) {
+                    $groupedFiltered[] = $sib;
+                    $includedIds[$sid] = true;
+                }
+            }
+        } else {
+            $groupedFiltered[] = $fq;
+            if ($fid !== '') $includedIds[$fid] = true;
+        }
+    }
+    $filtered = $groupedFiltered;
+
     // Return questions with correctIndex & explanation so interactive client can grade and explain
     $safeQuestions = [];
     foreach ($filtered as $q) {
@@ -1007,6 +1050,9 @@ if (preg_match('#^exam/([^/]+)/([^/]+)$#', $route, $matches) && strtolower($matc
             'options' => $q['options'] ?? [],
             'correctIndex' => isset($q['correctIndex']) ? (int)$q['correctIndex'] : 0,
             'explanation' => (string)($q['explanation'] ?? ''),
+            'passage' => !empty($q['passage']) ? (string)$q['passage'] : null,
+            'passageTitle' => !empty($q['passageTitle']) ? (string)$q['passageTitle'] : null,
+            'passageType' => !empty($q['passageType']) ? (string)$q['passageType'] : null,
             'year' => $q['year'] ?? null,
             'category' => $q['category'] ?? null
         ];
@@ -2166,6 +2212,9 @@ if ($route === 'admin/questions' && $method === 'POST') {
     $year = trim((string)($b['year'] ?? ''));
     $category = trim((string)($b['category'] ?? ''));
     $rank = trim((string)($b['rank'] ?? ''));
+    $passage = trim((string)($b['passage'] ?? ''));
+    $passageTitle = trim((string)($b['passageTitle'] ?? ''));
+    $passageType = trim((string)($b['passageType'] ?? ''));
 
     if ($level === null) errorOut('Choose a valid level', 400);
     if ($text === '') errorOut('Question text is required', 400);
@@ -2192,6 +2241,9 @@ if ($route === 'admin/questions' && $method === 'POST') {
         'year' => $year ?: null,
         'category' => $category ?: null,
         'rank' => $rank ?: null,
+        'passage' => $passage ?: null,
+        'passageTitle' => $passageTitle ?: null,
+        'passageType' => $passageType ?: null,
         'createdAt' => round(microtime(true) * 1000)
     ];
 
@@ -2236,6 +2288,9 @@ if (preg_match('#^admin/questions/([^/]+)/update$#', $route, $m) && $method === 
     if (isset($b['year'])) $q['year'] = trim((string)$b['year']);
     if (isset($b['category'])) $q['category'] = trim((string)$b['category']);
     if (isset($b['rank'])) $q['rank'] = trim((string)$b['rank']);
+    if (array_key_exists('passage', $b)) $q['passage'] = trim((string)$b['passage']) ?: null;
+    if (array_key_exists('passageTitle', $b)) $q['passageTitle'] = trim((string)$b['passageTitle']) ?: null;
+    if (array_key_exists('passageType', $b)) $q['passageType'] = trim((string)$b['passageType']) ?: null;
     if (($q['level'] ?? '') === 'GES-PROMO' && empty($q['rank'])) {
         $q['rank'] = resolvePromotionRankId($q['subjectId'] ?? '');
     }
@@ -2375,12 +2430,16 @@ function parseTableRowsToItems($rows) {
 
     $qIdx = 0; $optAIdx = 1; $optBIdx = 2; $optCIdx = 3; $optDIdx = 4;
     $ansIdx = 5; $expIdx = 6; $lvlIdx = 7; $yearIdx = -1; $rankIdx = -1; $catIdx = -1;
+    $passageTypeIdx = -1; $passageTitleIdx = -1; $passageIdx = -1;
 
     if ($hasHeader) {
         foreach ($first as $i => $h) {
             if ($yearIdx === -1 && ($h === 'year' || strpos($h, 'examyear') !== false)) $yearIdx = $i;
             if ($rankIdx === -1 && ($h === 'rank' || strpos($h, 'promotionrank') !== false)) $rankIdx = $i;
             if ($catIdx === -1 && ($h === 'category' || $h === 'topic' || $h === 'domain')) $catIdx = $i;
+            if ($passageTypeIdx === -1 && ($h === 'passagetype' || $h === 'texttype' || $h === 'literarytype')) $passageTypeIdx = $i;
+            if ($passageTitleIdx === -1 && ($h === 'passagetitle' || $h === 'storytitle' || $h === 'poemtitle')) $passageTitleIdx = $i;
+            if ($passageIdx === -1 && ($h === 'passage' || $h === 'story' || $h === 'poem' || $h === 'readingpassage' || strpos($h, 'passagestorypoem') !== false)) $passageIdx = $i;
             if (strpos($h, 'question') !== false || $h === 'text' || $h === 'prompt') $qIdx = $i;
             if ($h === 'optiona' || $h === 'a' || $h === 'choicea') $optAIdx = $i;
             if ($h === 'optionb' || $h === 'b' || $h === 'choiceb') $optBIdx = $i;
@@ -2415,6 +2474,9 @@ function parseTableRowsToItems($rows) {
         $cat = ($catIdx >= 0 && isset($row[$catIdx])) ? trim((string)$row[$catIdx]) : null;
         $rawRank = ($rankIdx >= 0 && isset($row[$rankIdx])) ? trim((string)$row[$rankIdx]) : null;
         $rankId = resolvePromotionRankId($rawRank);
+        $passageType = ($passageTypeIdx >= 0 && isset($row[$passageTypeIdx])) ? strtolower(trim((string)$row[$passageTypeIdx])) : null;
+        $passageTitle = ($passageTitleIdx >= 0 && isset($row[$passageTitleIdx])) ? trim((string)$row[$passageTitleIdx]) : null;
+        $passage = ($passageIdx >= 0 && isset($row[$passageIdx])) ? trim((string)$row[$passageIdx]) : null;
 
         $out[] = [
             'text' => $text,
@@ -2425,7 +2487,10 @@ function parseTableRowsToItems($rows) {
             'subjectId' => $rankId ?: null,
             'year' => $year ?: null,
             'category' => $cat ?: null,
-            'rank' => $rawRank ?: null
+            'rank' => $rawRank ?: null,
+            'passageType' => $passageType ?: null,
+            'passageTitle' => $passageTitle ?: null,
+            'passage' => $passage ?: null
         ];
     }
     return $out;
@@ -2589,7 +2654,10 @@ function normalizeJsonItems($rawList) {
             'subjectId' => $rankId ?: (!empty($item['subjectId']) ? trim((string)$item['subjectId']) : null),
             'year' => !empty($item['year']) ? trim((string)$item['year']) : (!empty($item['Year']) ? trim((string)$item['Year']) : null),
             'category' => !empty($item['category']) ? trim((string)$item['category']) : (!empty($item['Category']) ? trim((string)$item['Category']) : null),
-            'rank' => $rawRank ? trim((string)$rawRank) : null
+            'rank' => $rawRank ? trim((string)$rawRank) : null,
+            'passage' => !empty($item['passage']) ? trim((string)$item['passage']) : (!empty($item['Passage']) ? trim((string)$item['Passage']) : null),
+            'passageTitle' => !empty($item['passageTitle']) ? trim((string)$item['passageTitle']) : (!empty($item['PassageTitle']) ? trim((string)$item['PassageTitle']) : null),
+            'passageType' => !empty($item['passageType']) ? strtolower(trim((string)$item['passageType'])) : (!empty($item['PassageType']) ? strtolower(trim((string)$item['PassageType'])) : null)
         ];
     }
     return $out;
@@ -2789,6 +2857,9 @@ if ($route === 'admin/questions/bulk' && $method === 'POST') {
             'year' => $item['year'] ?? null,
             'category' => $item['category'] ?? null,
             'rank' => $item['rank'] ?? null,
+            'passage' => !empty($item['passage']) ? trim((string)$item['passage']) : null,
+            'passageTitle' => !empty($item['passageTitle']) ? trim((string)$item['passageTitle']) : null,
+            'passageType' => !empty($item['passageType']) ? trim((string)$item['passageType']) : null,
             'createdAt' => $now + $i
         ];
 

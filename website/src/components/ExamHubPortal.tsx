@@ -204,6 +204,9 @@ type ExamQ = {
     longAnswer?: boolean;
     allowedFileTypes?: 'any' | 'images_pdf' | 'documents' | string;
     explanation?: string;
+    passage?: string | null;
+    passageTitle?: string | null;
+    passageType?: string | null;
     year?: string;
     category?: string;
     rank?: string;
@@ -3072,15 +3075,37 @@ function StudentView({
                 return;
             }
 
-            // Fisher-Yates shuffle questions so every test session presents a fresh randomized order
-            const shuffledQs = [...qs];
-            for (let i = shuffledQs.length - 1; i > 0; i--) {
-                const j = Math.floor(Math.random() * (i + 1));
-                [shuffledQs[i], shuffledQs[j]] = [shuffledQs[j], shuffledQs[i]];
+            // Group passage/story/poem siblings together while shuffling standalone questions & groups
+            const passageKeyOf = (item: ExamQ) => {
+                const p = String(item?.passage || '').trim().toLowerCase().replace(/\s+/g, ' ');
+                const pt = String(item?.passageTitle || '').trim().toLowerCase().replace(/\s+/g, ' ');
+                return p || pt ? `${pt}|${p}` : '';
+            };
+            const groupsMap = new Map<string, ExamQ[]>();
+            const units: ExamQ[][] = [];
+            for (const item of qs) {
+                const pk = passageKeyOf(item);
+                if (pk) {
+                    let grp = groupsMap.get(pk);
+                    if (!grp) {
+                        grp = [];
+                        groupsMap.set(pk, grp);
+                        units.push(grp);
+                    }
+                    grp.push(item);
+                } else {
+                    units.push([item]);
+                }
             }
-            let chosenQs = shuffledQs;
-            if (questionLimit > 0 && chosenQs.length > questionLimit) {
-                chosenQs = chosenQs.slice(0, questionLimit);
+            for (let i = units.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [units[i], units[j]] = [units[j], units[i]];
+            }
+            const chosenQs: ExamQ[] = [];
+            for (const unit of units) {
+                if (questionLimit > 0 && chosenQs.length >= questionLimit && unit.length === 1) break;
+                chosenQs.push(...unit);
+                if (questionLimit > 0 && chosenQs.length >= questionLimit) break;
             }
 
             setIsOfflineSession(offlineUsed || !navigator.onLine);
@@ -3379,9 +3404,42 @@ function StudentView({
 
     /* ---------------- Exam ---------------- */
     if (stage === 'exam' && subject && level !== null) {
+        const passageKeyOf = (item: ExamQ | undefined) => {
+            if (!item) return '';
+            const p = String(item.passage || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            const pt = String(item.passageTitle || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            return p || pt ? `${pt}|${p}` : '';
+        };
+
         const q = questions[index];
+        const activePassageKey = passageKeyOf(q);
+        let groupStartIndex = index;
+        let groupEndIndex = index;
+        let groupQuestions: ExamQ[] = q ? [q] : [];
+
+        if (activePassageKey) {
+            const matchedIndices: number[] = [];
+            questions.forEach((item, idx) => {
+                if (passageKeyOf(item) === activePassageKey) matchedIndices.push(idx);
+            });
+            if (matchedIndices.length > 0) {
+                groupStartIndex = matchedIndices[0];
+                groupEndIndex = matchedIndices[matchedIndices.length - 1];
+                groupQuestions = matchedIndices.map((idx) => questions[idx]);
+            }
+        }
+
+        const isPassageGroup = Boolean(activePassageKey);
+        const passageTypeRaw = String(q?.passageType || 'passage').toLowerCase();
+        const passageBadgeLabel =
+            passageTypeRaw === 'poem'
+                ? 'Poem'
+                : passageTypeRaw === 'story'
+                ? 'Story'
+                : 'Reading Passage';
+
         const qType = q.type || 'multiple_choice';
-        const isLast = index === questions.length - 1;
+        const isLast = groupEndIndex >= questions.length - 1;
         const selectedOption = answers[q.id];
         const currentTextAns = textAnswers[q.id] || '';
         const currentFileAns = fileAnswers[q.id] || null;
@@ -3538,7 +3596,153 @@ function StudentView({
                     </div>
                 )}
 
-                {/* Question Card (blurred if paused) */}
+                {/* Reading Passage / Story / Poem + All Grouped Questions (e.g. all 4 questions under a passage) */}
+                {isPassageGroup ? (
+                    <div className={`mt-5 space-y-5 transition ${isPaused ? 'opacity-30 pointer-events-none blur-xs select-none' : ''}`}>
+                        <div className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/40 p-6 shadow-sm">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200/70 pb-3">
+                                <div className="flex items-center gap-2">
+                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#364c83] px-3 py-1 text-xs font-bold text-white">
+                                        <BookOpen size={13} />
+                                        {passageBadgeLabel}
+                                    </span>
+                                    {q.passageTitle && (
+                                        <h3 className="text-sm sm:text-base font-bold text-slate-900">{q.passageTitle}</h3>
+                                    )}
+                                </div>
+                                <span className="rounded-full bg-white border border-indigo-200 px-2.5 py-0.5 text-[11px] font-bold text-[#364c83]">
+                                    Questions {groupStartIndex + 1}–{groupEndIndex + 1} ({groupQuestions.length} Questions)
+                                </span>
+                            </div>
+                            <p className="mt-2 text-[11px] font-medium text-slate-500">
+                                Read the {passageBadgeLabel.toLowerCase()} carefully below and answer all {groupQuestions.length} related questions.
+                            </p>
+                            {q.passage && (
+                                <div className="mt-3 rounded-xl border border-indigo-100 bg-white p-4 sm:p-5 text-sm sm:text-[15px] leading-relaxed text-slate-800 whitespace-pre-wrap">
+                                    {q.passage}
+                                </div>
+                            )}
+                        </div>
+
+                        {groupQuestions.map((gq, gOffset) => {
+                            const gIdx = groupStartIndex + gOffset;
+                            const gType = gq.type || 'multiple_choice';
+                            const gSelected = answers[gq.id];
+                            const gText = textAnswers[gq.id] || '';
+                            const gFile = fileAnswers[gq.id] || null;
+                            const gAnswered =
+                                gType === 'text'
+                                    ? gText.trim() !== ''
+                                    : gType === 'file_upload'
+                                    ? Boolean(gFile?.dataUrl)
+                                    : gSelected !== undefined;
+                            const gCorrect = gType === 'multiple_choice' && gAnswered && gq.correctIndex !== undefined && gSelected === gq.correctIndex;
+
+                            return (
+                                <div key={gq.id} className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                                        <div className="flex items-center gap-2">
+                                            <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-bold uppercase tracking-wider text-slate-700">
+                                                Question {gIdx + 1} of {questions.length}
+                                            </span>
+                                            {gAnswered && (
+                                                isSchoolCandidate || gType !== 'multiple_choice' ? (
+                                                    <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2.5 py-1 text-xs font-bold text-[#364c83]">
+                                                        <CheckCircle2 size={13} />
+                                                        {gType === 'text'
+                                                            ? 'Text Answer Entered'
+                                                            : gType === 'file_upload'
+                                                            ? 'File Attached'
+                                                            : `Option ${LETTERS[gSelected]} Selected`}
+                                                    </span>
+                                                ) : (
+                                                    <span
+                                                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold ${
+                                                            gCorrect ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                                                        }`}
+                                                    >
+                                                        {gCorrect ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+                                                        {gCorrect ? 'Scored: +1 Mark' : 'Scored: 0 Marks'}
+                                                    </span>
+                                                )
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => toggleStar(gq)}
+                                                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold transition ${
+                                                    isStarred(gq.id)
+                                                        ? 'bg-amber-50 text-amber-600 border border-amber-200'
+                                                        : 'text-slate-400 hover:text-amber-500 hover:bg-slate-50'
+                                                }`}
+                                            >
+                                                <Star size={13} className={isStarred(gq.id) ? 'fill-amber-400 text-amber-500' : ''} />
+                                                <span>{isStarred(gq.id) ? 'Starred' : 'Star'}</span>
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="mt-4">
+                                        <FormattedQuestionText text={gq.text} className="text-base sm:text-lg font-semibold text-slate-900" />
+                                    </div>
+
+                                    <div className="mt-4 space-y-2.5">
+                                        {(Array.isArray(gq.options) ? gq.options : []).map((opt, i) => {
+                                            const isSel = gSelected === i;
+                                            const isThisCorrect = gq.correctIndex === i;
+                                            let btnStyle = 'border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-800';
+                                            let badgeStyle = 'bg-slate-100 text-slate-600';
+
+                                            if (isSchoolCandidate) {
+                                                if (isSel) {
+                                                    btnStyle = 'border-[#364c83] bg-indigo-50/80 text-[#364c83] font-semibold ring-2 ring-[#364c83]/20';
+                                                    badgeStyle = 'bg-[#364c83] text-white';
+                                                }
+                                            } else if (gAnswered) {
+                                                if (isThisCorrect) {
+                                                    btnStyle = 'border-emerald-500 bg-emerald-50 text-emerald-950 font-medium ring-1 ring-emerald-500/30';
+                                                    badgeStyle = 'bg-emerald-600 text-white';
+                                                } else if (isSel && !isThisCorrect) {
+                                                    btnStyle = 'border-rose-400 bg-rose-50 text-rose-950 font-medium ring-1 ring-rose-400/30';
+                                                    badgeStyle = 'bg-rose-600 text-white';
+                                                } else {
+                                                    btnStyle = 'border-slate-200 bg-slate-50/40 text-slate-400 opacity-60';
+                                                    badgeStyle = 'bg-slate-100 text-slate-400';
+                                                }
+                                            }
+
+                                            return (
+                                                <button
+                                                    key={i}
+                                                    type="button"
+                                                    disabled={!isSchoolCandidate && gAnswered}
+                                                    onClick={() => {
+                                                        if (!isSchoolCandidate && gAnswered) return;
+                                                        setAnswers((prev) => ({ ...prev, [gq.id]: i }));
+                                                    }}
+                                                    className={`flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-3.5 text-left text-sm transition-all ${btnStyle}`}
+                                                >
+                                                    <div className="flex items-center gap-3">
+                                                        <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${badgeStyle}`}>
+                                                            {LETTERS[i]}
+                                                        </span>
+                                                        <span className="leading-snug">{opt}</span>
+                                                    </div>
+                                                    {isSchoolCandidate && isSel && (
+                                                        <span className="flex items-center gap-1 text-xs font-bold text-[#364c83]">
+                                                            <CheckCircle2 size={16} />
+                                                            Selected
+                                                        </span>
+                                                    )}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                ) : (
+                /* Question Card (blurred if paused) */
                 <div className={`mt-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition ${isPaused ? 'opacity-30 pointer-events-none blur-xs select-none' : ''}`}>
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                         <div className="flex items-center gap-2">
@@ -3846,16 +4050,18 @@ function StudentView({
                         </div>
                     )}
                 </div>
+                )}
 
                 {/* Clean Navigation Bar with Pause & End Quiz Options between Previous and Next */}
                 <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
                     <button
                         type="button"
                         onClick={() => {
-                            setIndex((i) => Math.max(0, i - 1));
+                            const prevTarget = Math.max(0, groupStartIndex - 1);
+                            setIndex(prevTarget);
                             setQuestionSecondsLeft(perQuestionSeconds);
                         }}
-                        disabled={index === 0}
+                        disabled={groupStartIndex === 0}
                         className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 shadow-xs"
                     >
                         <ChevronLeft size={16} />
@@ -3903,8 +4109,13 @@ function StudentView({
                         <button
                             type="button"
                             onClick={() => {
-                                setIndex((i) => Math.min(questions.length - 1, i + 1));
-                                setQuestionSecondsLeft(perQuestionSeconds);
+                                const nextTarget = Math.min(questions.length - 1, groupEndIndex + 1);
+                                setIndex(nextTarget);
+                                const nextPk = passageKeyOf(questions[nextTarget]);
+                                const nextGroupCount = nextPk
+                                    ? questions.filter((item) => passageKeyOf(item) === nextPk).length
+                                    : 1;
+                                setQuestionSecondsLeft(perQuestionSeconds * Math.max(1, nextGroupCount));
                             }}
                             className="flex items-center gap-1 rounded-lg bg-[#364c83] px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-[#1f2d57]"
                         >
@@ -7406,6 +7617,9 @@ function QuestionsAdmin({
     const [options, setOptions] = useState(['', '', '', '']);
     const [correct, setCorrect] = useState(0);
     const [explanation, setExplanation] = useState('');
+    const [passageType, setPassageType] = useState<'passage' | 'story' | 'poem'>('passage');
+    const [passageTitle, setPassageTitle] = useState('');
+    const [passage, setPassage] = useState('');
     const [saving, setSaving] = useState(false);
 
     // Filter state inside a subject portal (for Basic 4-9 or SHS 1-3 class levels)
@@ -7421,6 +7635,9 @@ function QuestionsAdmin({
     const [editOptions, setEditOptions] = useState(['', '', '', '']);
     const [editCorrect, setEditCorrect] = useState(0);
     const [editExplanation, setEditExplanation] = useState('');
+    const [editPassageType, setEditPassageType] = useState<'passage' | 'story' | 'poem'>('passage');
+    const [editPassageTitle, setEditPassageTitle] = useState('');
+    const [editPassage, setEditPassage] = useState('');
     const [updating, setUpdating] = useState(false);
     const [lastUpdatedNotice, setLastUpdatedNotice] = useState<string | null>(null);
 
@@ -7805,6 +8022,9 @@ function QuestionsAdmin({
                     correctAnswer: 'B',
                     explanation: 'Optional explanation shown to the candidate after submitting the exam.',
                     level: String(level),
+                    passageType: 'passage',
+                    passageTitle: 'Optional Passage / Story / Poem Title',
+                    passage: 'Optional reading passage, story, or poem text. Repeat the same Passage Title & Passage on all questions (e.g. 4 questions) belonging to it.',
                 },
                 {
                     question: `Sample ${activeSubject.name} (${lvlDisplay}) Question 2: Replace this with your second question?`,
@@ -7812,6 +8032,9 @@ function QuestionsAdmin({
                     correctAnswer: 'A',
                     explanation: 'Optional explanation for question 2.',
                     level: String(level),
+                    passageType: 'passage',
+                    passageTitle: 'Optional Passage / Story / Poem Title',
+                    passage: 'Optional reading passage, story, or poem text. Repeat the same Passage Title & Passage on all questions (e.g. 4 questions) belonging to it.',
                 },
             ];
             triggerDownload(JSON.stringify(sample, null, 2), 'application/json;charset=utf-8', 'json');
@@ -7819,27 +8042,42 @@ function QuestionsAdmin({
         }
 
         if (format === 'csv') {
+            const isEnglishTemplate = activeSubject.name.toLowerCase().includes('english');
+            const samplePassageTitle = isEnglishTemplate ? 'The Wise Farmer' : '';
+            const samplePassage = isEnglishTemplate
+                ? 'Kofi woke up early every morning to tend his maize farm before the sun grew hot. Because he worked steadily each day, his harvest was always plentiful.'
+                : '';
             const rows = [
-                ['Question', 'Option A', 'Option B', 'Option C', 'Option D', 'Correct Answer', 'Explanation', 'Level'],
+                ['Question', 'Option A', 'Option B', 'Option C', 'Option D', 'Correct Answer', 'Explanation', 'Level', 'Passage Type', 'Passage Title', 'Passage / Story / Poem'],
                 [
-                    `Sample ${activeSubject.name} (${lvlDisplay}) Question 1: Replace with your question?`,
-                    'Option A text',
-                    'Option B text',
-                    'Option C text',
-                    'Option D text',
+                    isEnglishTemplate
+                        ? 'Why did Kofi wake up early every morning?'
+                        : `Sample ${activeSubject.name} (${lvlDisplay}) Question 1: Replace with your question?`,
+                    isEnglishTemplate ? 'To travel to the city' : 'Option A text',
+                    isEnglishTemplate ? 'To tend his maize farm before it got hot' : 'Option B text',
+                    isEnglishTemplate ? 'To visit his friends' : 'Option C text',
+                    isEnglishTemplate ? 'To sell firewood' : 'Option D text',
                     'B',
                     'Optional explanation for question 1',
                     String(level),
+                    isEnglishTemplate ? 'story' : '',
+                    samplePassageTitle,
+                    samplePassage,
                 ],
                 [
-                    `Sample ${activeSubject.name} (${lvlDisplay}) Question 2: Replace with your second question?`,
-                    'First choice',
-                    'Second choice',
-                    'Third choice',
-                    'Fourth choice',
+                    isEnglishTemplate
+                        ? 'What was the result of Kofi working steadily each day?'
+                        : `Sample ${activeSubject.name} (${lvlDisplay}) Question 2: Replace with your second question?`,
+                    isEnglishTemplate ? 'His harvest was always plentiful' : 'First choice',
+                    isEnglishTemplate ? 'He lost his tools' : 'Second choice',
+                    isEnglishTemplate ? 'The rain stopped falling' : 'Third choice',
+                    isEnglishTemplate ? 'His farm dried up' : 'Fourth choice',
                     'A',
                     'Optional explanation for question 2',
                     String(level),
+                    isEnglishTemplate ? 'story' : '',
+                    samplePassageTitle,
+                    samplePassage,
                 ],
             ];
             const csvText =
@@ -7938,6 +8176,10 @@ function QuestionsAdmin({
         setEditOptions(Array.isArray(q.options) ? [...q.options] : ['', '', '', '']);
         setEditCorrect(typeof q.correctIndex === 'number' ? q.correctIndex : 0);
         setEditExplanation(q.explanation || '');
+        const pType = String(q.passageType || 'passage').toLowerCase();
+        setEditPassageType(pType === 'story' || pType === 'poem' ? pType : 'passage');
+        setEditPassageTitle(q.passageTitle || '');
+        setEditPassage(q.passage || '');
     };
 
     const cancelEditing = () => {
@@ -7965,6 +8207,9 @@ function QuestionsAdmin({
                 options: options.map((o) => o.trim()),
                 correctIndex: correct,
                 explanation: explanation.trim(),
+                passage: passage.trim() || undefined,
+                passageTitle: passageTitle.trim() || undefined,
+                passageType: passage.trim() || passageTitle.trim() ? passageType : undefined,
                 year: year.trim() || undefined,
                 category: category.trim() || undefined,
                 rank: isGesPromoPortal ? (PROMOTION_RANK_CODE_BY_ID[targetSubjectId] || undefined) : undefined,
@@ -7973,6 +8218,7 @@ function QuestionsAdmin({
             setOptions(['', '', '', '']);
             setCorrect(0);
             setExplanation('');
+            // Keep passage & passageTitle filled if adding multiple questions under the same passage/poem/story
             setYear('');
             setCategory('');
             await reload();
@@ -8015,6 +8261,9 @@ function QuestionsAdmin({
                 options: trimmedOpts,
                 correctIndex: editCorrect,
                 explanation: editExplanation.trim(),
+                passage: editPassage.trim(),
+                passageTitle: editPassageTitle.trim(),
+                passageType: editPassage.trim() || editPassageTitle.trim() ? editPassageType : '',
                 year: editYear.trim() || undefined,
                 category: editCategory.trim() || undefined,
                 rank: finalEditLevel === 'GES-PROMO' ? (PROMOTION_RANK_CODE_BY_ID[editSubjectId] || undefined) : undefined,
@@ -8033,6 +8282,9 @@ function QuestionsAdmin({
                                   options: trimmedOpts,
                                   correctIndex: editCorrect,
                                   explanation: editExplanation.trim(),
+                                  passage: editPassage.trim() || undefined,
+                                  passageTitle: editPassageTitle.trim() || undefined,
+                                  passageType: editPassage.trim() || editPassageTitle.trim() ? editPassageType : undefined,
                                   year: editYear.trim() || undefined,
                                   category: editCategory.trim() || undefined,
                                   rank: finalEditLevel === 'GES-PROMO' ? (PROMOTION_RANK_CODE_BY_ID[editSubjectId] || undefined) : undefined,
@@ -8193,6 +8445,9 @@ function QuestionsAdmin({
                 correctAnswer: letterOf(q.correctIndex),
                 explanation: q.explanation || '',
                 level: String(q.level),
+                ...(q.passageType ? { passageType: q.passageType } : {}),
+                ...(q.passageTitle ? { passageTitle: q.passageTitle } : {}),
+                ...(q.passage ? { passage: q.passage } : {}),
             }));
             triggerDownload(JSON.stringify(payload, null, 2), 'application/json;charset=utf-8', 'json');
             flash(true, `Downloaded ${targetList.length} questions as JSON.`);
@@ -8201,7 +8456,7 @@ function QuestionsAdmin({
 
         if (format === 'csv') {
             const rows: string[][] = [
-                ['Question', 'Option A', 'Option B', 'Option C', 'Option D', 'Correct Answer', 'Explanation', 'Level'],
+                ['Question', 'Option A', 'Option B', 'Option C', 'Option D', 'Correct Answer', 'Explanation', 'Level', 'Passage Type', 'Passage Title', 'Passage / Story / Poem'],
                 ...targetList.map((q) => {
                     const opts = Array.isArray(q.options) ? q.options : ['', '', '', ''];
                     return [
@@ -8213,6 +8468,9 @@ function QuestionsAdmin({
                         letterOf(q.correctIndex),
                         q.explanation || '',
                         String(q.level),
+                        q.passageType || '',
+                        q.passageTitle || '',
+                        q.passage || '',
                     ];
                 }),
             ];
@@ -8840,6 +9098,53 @@ Level: ${levelLabel(level)}`}
                             </Field>
                         </div>
                     )}
+                    <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#364c83] flex items-center gap-1.5">
+                                <BookOpen size={14} />
+                                Reading Passage / Story / Poem (Optional — for English Comprehension &amp; Literature)
+                            </span>
+                            {(passage || passageTitle) && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setPassage('');
+                                        setPassageTitle('');
+                                    }}
+                                    className="text-[11px] font-semibold text-rose-600 hover:underline"
+                                >
+                                    Clear Passage
+                                </button>
+                            )}
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                            Tip: Leave the passage filled in when adding multiple questions (e.g. Q1–Q4) under the same passage, story, or poem so students see all of them together.
+                        </p>
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                            <select
+                                value={passageType}
+                                onChange={(e) => setPassageType(e.target.value as 'passage' | 'story' | 'poem')}
+                                className="input bg-white text-xs"
+                            >
+                                <option value="passage">Reading Passage</option>
+                                <option value="story">Story</option>
+                                <option value="poem">Poem</option>
+                            </select>
+                            <input
+                                value={passageTitle}
+                                onChange={(e) => setPassageTitle(e.target.value)}
+                                placeholder="Title (e.g. The Wise Farmer / Poem Title)"
+                                className="input bg-white text-xs sm:col-span-2"
+                            />
+                        </div>
+                        <textarea
+                            value={passage}
+                            onChange={(e) => setPassage(e.target.value)}
+                            rows={4}
+                            placeholder="Paste or type the full passage, story, or poem here (stanzas and line breaks are preserved)..."
+                            className="input bg-white text-xs leading-relaxed"
+                        />
+                    </div>
                     <Field label="Question">
                         <textarea
                             value={text}
@@ -9176,6 +9481,36 @@ Level: ${levelLabel(level)}`}
                                         </div>
                                     )}
 
+                                    <div className="rounded-xl border border-indigo-200 bg-white/80 p-3 space-y-2">
+                                        <span className="block text-[11px] font-bold text-[#364c83]">
+                                            Reading Passage / Story / Poem (Optional)
+                                        </span>
+                                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                            <select
+                                                value={editPassageType}
+                                                onChange={(e) => setEditPassageType(e.target.value as 'passage' | 'story' | 'poem')}
+                                                className="input bg-white text-xs"
+                                            >
+                                                <option value="passage">Reading Passage</option>
+                                                <option value="story">Story</option>
+                                                <option value="poem">Poem</option>
+                                            </select>
+                                            <input
+                                                value={editPassageTitle}
+                                                onChange={(e) => setEditPassageTitle(e.target.value)}
+                                                placeholder="Passage / Story / Poem Title"
+                                                className="input bg-white text-xs sm:col-span-2"
+                                            />
+                                        </div>
+                                        <textarea
+                                            value={editPassage}
+                                            onChange={(e) => setEditPassage(e.target.value)}
+                                            rows={4}
+                                            placeholder="Full passage, story, or poem text..."
+                                            className="input bg-white text-xs leading-relaxed"
+                                        />
+                                    </div>
+
                                     <Field label="Question">
                                         <textarea
                                             value={editText}
@@ -9278,7 +9613,19 @@ Level: ${levelLabel(level)}`}
                                                         {q.category}
                                                     </span>
                                                 )}
+                                                {(q.passage || q.passageTitle) && (
+                                                    <span className="inline-flex items-center gap-1 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-[#364c83]">
+                                                        <BookOpen size={10} />
+                                                        {q.passageType === 'poem' ? 'Poem' : q.passageType === 'story' ? 'Story' : 'Passage'}
+                                                        {q.passageTitle ? `: ${q.passageTitle}` : ''}
+                                                    </span>
+                                                )}
                                             </div>
+                                            {q.passage && (
+                                                <p className="mt-1 text-xs text-slate-500 italic line-clamp-2 border-l-2 border-indigo-200 pl-2">
+                                                    {q.passage}
+                                                </p>
+                                            )}
                                             <p className="mt-1 text-sm font-medium text-slate-900">{q.text}</p>
                                         </div>
                                     </div>

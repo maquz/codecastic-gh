@@ -583,6 +583,9 @@ interface RawBulkItem {
     year?: string;
     category?: string;
     rank?: string;
+    passage?: string;
+    passageTitle?: string;
+    passageType?: string;
 }
 
 function resolvePromotionRankId(rawRank: unknown): string | undefined {
@@ -789,6 +792,9 @@ function parseTableRowsToItems(rows: string[][]): RawBulkItem[] {
     let yearIdx = -1;
     let rankIdx = -1;
     let catIdx = -1;
+    let passageTypeIdx = -1;
+    let passageTitleIdx = -1;
+    let passageIdx = -1;
 
     if (hasHeader) {
         const findCol = (preds: ((h: string) => boolean)[], fallback: number) => {
@@ -801,6 +807,12 @@ function parseTableRowsToItems(rows: string[][]): RawBulkItem[] {
         yearIdx = findCol([(h) => h === 'year' || h.includes('examyear')], -1);
         rankIdx = findCol([(h) => h === 'rank' || h.includes('promotionrank')], -1);
         catIdx = findCol([(h) => h === 'category' || h === 'topic' || h === 'domain'], -1);
+        passageTypeIdx = findCol([(h) => h === 'passagetype' || h === 'texttype' || h === 'literarytype'], -1);
+        passageTitleIdx = findCol([(h) => h === 'passagetitle' || h === 'storytitle' || h === 'poemtitle'], -1);
+        passageIdx = findCol(
+            [(h) => h === 'passage' || h === 'story' || h === 'poem' || h === 'readingpassage' || h.includes('passagestorypoem')],
+            -1
+        );
         qIdx = findCol([(h) => h.includes('question') || h === 'text' || h === 'prompt'], 0);
         aIdx = findCol([(h) => h === 'optiona' || h === 'a' || h === 'choicea'], 1);
         bIdx = findCol([(h) => h === 'optionb' || h === 'b' || h === 'choiceb'], 2);
@@ -834,6 +846,9 @@ function parseTableRowsToItems(rows: string[][]): RawBulkItem[] {
         const category = catIdx >= 0 && catIdx < row.length ? String(row[catIdx] || '').trim() : undefined;
         const rawRank = rankIdx >= 0 && rankIdx < row.length ? String(row[rankIdx] || '').trim() : undefined;
         const resolvedRankId = resolvePromotionRankId(rawRank);
+        const passageType = passageTypeIdx >= 0 && passageTypeIdx < row.length ? String(row[passageTypeIdx] || '').trim().toLowerCase() : undefined;
+        const passageTitle = passageTitleIdx >= 0 && passageTitleIdx < row.length ? String(row[passageTitleIdx] || '').trim() : undefined;
+        const passage = passageIdx >= 0 && passageIdx < row.length ? String(row[passageIdx] || '').trim() : undefined;
 
         out.push({
             text,
@@ -845,6 +860,9 @@ function parseTableRowsToItems(rows: string[][]): RawBulkItem[] {
             year: year || undefined,
             category: category || undefined,
             rank: rawRank || undefined,
+            passageType: passageType || undefined,
+            passageTitle: passageTitle || undefined,
+            passage: passage || undefined,
         });
     }
     return out;
@@ -1158,6 +1176,9 @@ function normalizeJsonItems(rawList: unknown[]): RawBulkItem[] {
             year: year || undefined,
             category: category || undefined,
             rank: rawRank ? String(rawRank).trim() : undefined,
+            passage: String(obj.passage ?? obj.Passage ?? '').trim() || undefined,
+            passageTitle: String(obj.passageTitle ?? obj.PassageTitle ?? '').trim() || undefined,
+            passageType: String(obj.passageType ?? obj.PassageType ?? '').trim().toLowerCase() || undefined,
         });
     }
     return out;
@@ -2054,6 +2075,9 @@ export const handler = router({
                     longAnswer: Boolean(q.longAnswer),
                     allowedFileTypes: q.allowedFileTypes || 'any',
                     explanation: q.explanation || '',
+                    passage: q.passage || undefined,
+                    passageTitle: q.passageTitle || undefined,
+                    passageType: q.passageType || undefined,
                     category: q.category || undefined,
                     year: q.year || undefined,
                 });
@@ -2171,6 +2195,45 @@ export const handler = router({
                 qs = limitParam > 0 ? seenQs.slice(0, limitParam) : seenQs;
             }
 
+            // Keep passage/story/poem question groups intact so all sibling questions (e.g. 4) appear together
+            const passageKeyOf = (q: any) => {
+                const p = String(q?.passage || '').trim().toLowerCase().replace(/\s+/g, ' ');
+                const pt = String(q?.passageTitle || '').trim().toLowerCase().replace(/\s+/g, ' ');
+                return p || pt ? `${pt}|${p}` : '';
+            };
+            const poolByPassage = new Map<string, any[]>();
+            for (const aq of allSubjectLevelQs) {
+                const pk = passageKeyOf(aq);
+                if (pk) {
+                    const arr = poolByPassage.get(pk) || [];
+                    arr.push(aq);
+                    poolByPassage.set(pk, arr);
+                }
+            }
+            const groupedQs: any[] = [];
+            const includedIds = new Set<string>();
+            const includedPassages = new Set<string>();
+            for (const fq of qs) {
+                const fid = String(fq.id || '');
+                if (fid && includedIds.has(fid)) continue;
+                const pk = passageKeyOf(fq);
+                if (pk && poolByPassage.has(pk)) {
+                    if (includedPassages.has(pk)) continue;
+                    includedPassages.add(pk);
+                    for (const sib of poolByPassage.get(pk) || []) {
+                        const sid = String(sib.id || '');
+                        if (sid && !includedIds.has(sid)) {
+                            groupedQs.push(sib);
+                            includedIds.add(sid);
+                        }
+                    }
+                } else {
+                    groupedQs.push(fq);
+                    if (fid) includedIds.add(fid);
+                }
+            }
+            qs = groupedQs;
+
             return json({
                 questions: qs.map((q: any) => ({
                     id: q.id,
@@ -2178,6 +2241,9 @@ export const handler = router({
                     options: q.options,
                     correctIndex: q.correctIndex,
                     explanation: q.explanation || '',
+                    passage: q.passage || undefined,
+                    passageTitle: q.passageTitle || undefined,
+                    passageType: q.passageType || undefined,
                     year: q.year || undefined,
                     category: q.category || undefined,
                 })),
@@ -3716,6 +3782,9 @@ export const handler = router({
             const explanation = String(b.explanation || '').trim();
             const year = String(b.year || '').trim();
             const category = String(b.category || '').trim();
+            const passage = String(b.passage || '').trim();
+            const passageTitle = String(b.passageTitle || '').trim();
+            const passageType = String(b.passageType || '').trim();
 
             if (level === null) return error('Choose Basic 4 to Basic 9, or an exam section', 400);
             if (!text) return error('Question text is required', 400);
@@ -3738,6 +3807,9 @@ export const handler = router({
                 explanation,
                 ...(year ? { year } : {}),
                 ...(category ? { category } : {}),
+                ...(passage ? { passage } : {}),
+                ...(passageTitle ? { passageTitle } : {}),
+                ...(passageType ? { passageType } : {}),
                 createdAt: Date.now(),
             };
             const [id] = await db.add('questions', [record]);
@@ -3821,6 +3893,9 @@ export const handler = router({
                     ...(item.year ? { year: item.year } : {}),
                     ...(item.category ? { category: item.category } : {}),
                     ...(item.rank ? { rank: item.rank } : {}),
+                    ...(item.passage ? { passage: item.passage } : {}),
+                    ...(item.passageTitle ? { passageTitle: item.passageTitle } : {}),
+                    ...(item.passageType ? { passageType: item.passageType } : {}),
                     createdAt: now + i,
                 });
             }
@@ -3852,6 +3927,9 @@ export const handler = router({
             const explanation = String(b.explanation || '').trim();
             const year = String(b.year || '').trim();
             const category = String(b.category || '').trim();
+            const passage = b.passage !== undefined ? String(b.passage || '').trim() : undefined;
+            const passageTitle = b.passageTitle !== undefined ? String(b.passageTitle || '').trim() : undefined;
+            const passageType = b.passageType !== undefined ? String(b.passageType || '').trim() : undefined;
 
             if (level === null) return error('Choose Basic 4 to Basic 9, or an exam section', 400);
             if (!text) return error('Question text is required', 400);
@@ -3877,6 +3955,9 @@ export const handler = router({
                 year,
                 category,
                 rank,
+                ...(passage !== undefined ? { passage } : {}),
+                ...(passageTitle !== undefined ? { passageTitle } : {}),
+                ...(passageType !== undefined ? { passageType } : {}),
                 updatedAt: Date.now(),
             });
             if (!updated) return error('Question not found', 404);
