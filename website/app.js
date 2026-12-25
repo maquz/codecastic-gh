@@ -16083,6 +16083,9 @@ function parseTableRowsToItems(rows) {
   }
   const startRow = hasHeader ? 1 : 0;
   const out = [];
+  let lastPassage = "";
+  let lastPassageTitle = "";
+  let lastPassageType = "";
   for (let r = startRow; r < rows.length; r++) {
     const row = rows[r];
     const text = String(row[qIdx] || "").trim();
@@ -16103,9 +16106,18 @@ function parseTableRowsToItems(rows) {
     const category = catIdx >= 0 && catIdx < row.length ? String(row[catIdx] || "").trim() : void 0;
     const rawRank = rankIdx >= 0 && rankIdx < row.length ? String(row[rankIdx] || "").trim() : void 0;
     const resolvedRankId = resolvePromotionRankId(rawRank);
-    const passageType = passageTypeIdx >= 0 && passageTypeIdx < row.length ? String(row[passageTypeIdx] || "").trim().toLowerCase() : void 0;
-    const passageTitle = passageTitleIdx >= 0 && passageTitleIdx < row.length ? String(row[passageTitleIdx] || "").trim() : void 0;
-    const passage = passageIdx >= 0 && passageIdx < row.length ? String(row[passageIdx] || "").trim() : void 0;
+    let passageType = passageTypeIdx >= 0 && passageTypeIdx < row.length ? String(row[passageTypeIdx] || "").trim().toLowerCase() : void 0;
+    let passageTitle = passageTitleIdx >= 0 && passageTitleIdx < row.length ? String(row[passageTitleIdx] || "").trim() : void 0;
+    let passage = passageIdx >= 0 && passageIdx < row.length ? String(row[passageIdx] || "").trim() : void 0;
+    if (passage) {
+      lastPassage = passage;
+      lastPassageTitle = passageTitle || "";
+      lastPassageType = passageType || "passage";
+    } else if (lastPassage && (passageTitle && lastPassageTitle && passageTitle.toLowerCase() === lastPassageTitle.toLowerCase() || /\b(the\s+passage|the\s+poem|the\s+story|the\s+extract|above\s+passage|stanza|writer|author|speaker)\b/i.test(text))) {
+      passage = lastPassage;
+      if (!passageTitle) passageTitle = lastPassageTitle || void 0;
+      if (!passageType) passageType = lastPassageType || void 0;
+    }
     out.push({
       text,
       options,
@@ -16153,6 +16165,10 @@ function parseWordOrTextBlocks(rawText) {
   let curYear = "";
   let curCategory = "";
   let curRank = "";
+  let curPassageType = "";
+  let curPassageTitle = "";
+  let curPassage = "";
+  let readingPassageBody = false;
   const resetCurrent = () => {
     curQuestion = "";
     curOptions = ["", "", "", ""];
@@ -16163,8 +16179,10 @@ function parseWordOrTextBlocks(rawText) {
     curYear = "";
     curCategory = "";
     curRank = "";
+    readingPassageBody = false;
   };
   const flushCurrent = () => {
+    readingPassageBody = false;
     if (curQuestion.trim() && curOptions.every((o) => o.trim())) {
       const correctIndex = resolveCorrectIndex(curAnswerRaw, curOptions);
       if (correctIndex >= 0 && correctIndex <= 3) {
@@ -16177,7 +16195,10 @@ function parseWordOrTextBlocks(rawText) {
           subjectId: curSubjectId,
           year: curYear.trim() || void 0,
           category: curCategory.trim() || void 0,
-          rank: curRank.trim() || void 0
+          rank: curRank.trim() || void 0,
+          passageType: curPassageType.trim() || void 0,
+          passageTitle: curPassageTitle.trim() || void 0,
+          passage: curPassage.trim() || void 0
         });
       }
     }
@@ -16191,6 +16212,38 @@ function parseWordOrTextBlocks(rawText) {
     if (/^(#|\/\/|examhub bulk question|instructions\s*(for administrators)?\s*:|fill in your questions|format\s*[ab12]:)/i.test(
       line
     ) || /^[1-9]\.\s*(fill in your questions|separate each question|valid ranks\s*:|correct choices\s*:)/i.test(line)) {
+      continue;
+    }
+    const pTypeMatch = line.match(/^(?:passage\s*type|text\s*type|literary\s*type)\s*[:=\-]\s*(.+)$/i);
+    if (pTypeMatch) {
+      if (curQuestion && curOptions.every((o) => o.trim())) flushCurrent();
+      readingPassageBody = false;
+      curPassageType = pTypeMatch[1].trim().toLowerCase();
+      continue;
+    }
+    const pTitleMatch = line.match(/^(?:passage\s*title|story\s*title|poem\s*title)\s*[:=\-]\s*(.+)$/i);
+    if (pTitleMatch) {
+      if (curQuestion && curOptions.every((o) => o.trim())) flushCurrent();
+      readingPassageBody = false;
+      curPassageTitle = pTitleMatch[1].trim();
+      continue;
+    }
+    const pBodyMatch = line.match(/^(?:reading\s*passage|passage|story|poem)\s*[:=\-]\s*(.*)$/i);
+    if (pBodyMatch) {
+      if (curQuestion && curOptions.every((o) => o.trim())) flushCurrent();
+      const val = pBodyMatch[1].trim();
+      if (/^(none|clear)$/i.test(val)) {
+        curPassage = "";
+        curPassageTitle = "";
+        curPassageType = "";
+        readingPassageBody = false;
+      } else {
+        curPassage = val;
+        if (!curPassageType && /^(story|poem)/i.test(line)) {
+          curPassageType = line.match(/^(story|poem)/i)?.[1].toLowerCase() || "";
+        }
+        readingPassageBody = true;
+      }
       continue;
     }
     const yearMatch = line.match(/^(?:exam\s*)?year\s*[:=\-]\s*(.+)$/i);
@@ -16247,7 +16300,13 @@ function parseWordOrTextBlocks(rawText) {
     const qPrefixMatch = line.match(/^(?:question\s*\d*|q\d+|\d+)\s*[:.)\-]\s*(.+)$/i);
     if (qPrefixMatch) {
       if (curQuestion) flushCurrent();
+      readingPassageBody = false;
       curQuestion = qPrefixMatch[1].trim();
+      continue;
+    }
+    if (readingPassageBody && !curQuestion) {
+      curPassage = curPassage ? `${curPassage}
+${line}` : line;
       continue;
     }
   }
@@ -18678,13 +18737,14 @@ var handler = router({
         );
       }
       const existingQuestions = await allQuestions();
-      const existingKeys = new Set(
-        existingQuestions.map(
-          (eq) => `${eq.subjectId}|${eq.level}|${String(eq.text || "").trim().toLowerCase().replace(/\s+/g, " ")}`
-        )
-      );
+      const existingByKey = /* @__PURE__ */ new Map();
+      for (const eq of existingQuestions) {
+        const k = `${eq.subjectId}|${eq.level}|${String(eq.text || "").trim().toLowerCase().replace(/\s+/g, " ")}`;
+        existingByKey.set(k, eq);
+      }
       const now = Date.now();
       const records = [];
+      let updatedExisting = 0;
       let skippedDuplicateOptions = 0;
       let skippedDuplicateQuestions = 0;
       for (let i = 0; i < parsedItems.length; i++) {
@@ -18706,11 +18766,22 @@ var handler = router({
           continue;
         }
         const dupKey = `${targetSubjectId}|${targetLevel}|${item.text.trim().toLowerCase().replace(/\s+/g, " ")}`;
-        if (existingKeys.has(dupKey)) {
-          skippedDuplicateQuestions++;
+        const existingMatch = existingByKey.get(dupKey);
+        if (existingMatch) {
+          if ((item.passage || item.passageTitle) && existingMatch.id) {
+            await db.update("questions", String(existingMatch.id), {
+              ...item.passage ? { passage: item.passage } : {},
+              ...item.passageTitle ? { passageTitle: item.passageTitle } : {},
+              ...item.passageType ? { passageType: item.passageType } : {},
+              updatedAt: Date.now()
+            });
+            updatedExisting++;
+          } else {
+            skippedDuplicateQuestions++;
+          }
           continue;
         }
-        existingKeys.add(dupKey);
+        existingByKey.set(dupKey, { id: "" });
         records.push({
           subjectId: targetSubjectId,
           level: targetLevel,
@@ -18731,6 +18802,7 @@ var handler = router({
       return json(
         {
           imported: ids.length,
+          updated: updatedExisting,
           skippedDuplicateOptions,
           skippedDuplicateQuestions,
           questions: records.map((r, i) => ({ id: ids[i], ...r }))

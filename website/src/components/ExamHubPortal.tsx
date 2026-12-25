@@ -8145,10 +8145,12 @@ function QuestionsAdmin({
                 fileBase64,
             });
             const count = Number(res.data?.imported || 0);
+            const updatedCount = Number(res.data?.updated || 0);
             const skipOpts = Number(res.data?.skippedDuplicateOptions || 0);
             const skipQs = Number(res.data?.skippedDuplicateQuestions || 0);
             await reload();
             const extraParts: string[] = [];
+            if (updatedCount > 0) extraParts.push(`${updatedCount} existing question${updatedCount === 1 ? '' : 's'} updated with passage`);
             if (skipOpts > 0) extraParts.push(`${skipOpts} skipped due to duplicate/blank options`);
             if (skipQs > 0) extraParts.push(`${skipQs} already existed in bank`);
             const msg = `Successfully imported ${count} question${count === 1 ? '' : 's'} from "${file.name}" into ${activeSubject.name}.${

@@ -825,6 +825,9 @@ function parseTableRowsToItems(rows: string[][]): RawBulkItem[] {
 
     const startRow = hasHeader ? 1 : 0;
     const out: RawBulkItem[] = [];
+    let lastPassage = '';
+    let lastPassageTitle = '';
+    let lastPassageType = '';
     for (let r = startRow; r < rows.length; r++) {
         const row = rows[r];
         const text = String(row[qIdx] || '').trim();
@@ -846,9 +849,23 @@ function parseTableRowsToItems(rows: string[][]): RawBulkItem[] {
         const category = catIdx >= 0 && catIdx < row.length ? String(row[catIdx] || '').trim() : undefined;
         const rawRank = rankIdx >= 0 && rankIdx < row.length ? String(row[rankIdx] || '').trim() : undefined;
         const resolvedRankId = resolvePromotionRankId(rawRank);
-        const passageType = passageTypeIdx >= 0 && passageTypeIdx < row.length ? String(row[passageTypeIdx] || '').trim().toLowerCase() : undefined;
-        const passageTitle = passageTitleIdx >= 0 && passageTitleIdx < row.length ? String(row[passageTitleIdx] || '').trim() : undefined;
-        const passage = passageIdx >= 0 && passageIdx < row.length ? String(row[passageIdx] || '').trim() : undefined;
+        let passageType = passageTypeIdx >= 0 && passageTypeIdx < row.length ? String(row[passageTypeIdx] || '').trim().toLowerCase() : undefined;
+        let passageTitle = passageTitleIdx >= 0 && passageTitleIdx < row.length ? String(row[passageTitleIdx] || '').trim() : undefined;
+        let passage = passageIdx >= 0 && passageIdx < row.length ? String(row[passageIdx] || '').trim() : undefined;
+
+        if (passage) {
+            lastPassage = passage;
+            lastPassageTitle = passageTitle || '';
+            lastPassageType = passageType || 'passage';
+        } else if (
+            lastPassage &&
+            ((passageTitle && lastPassageTitle && passageTitle.toLowerCase() === lastPassageTitle.toLowerCase()) ||
+                /\b(the\s+passage|the\s+poem|the\s+story|the\s+extract|above\s+passage|stanza|writer|author|speaker)\b/i.test(text))
+        ) {
+            passage = lastPassage;
+            if (!passageTitle) passageTitle = lastPassageTitle || undefined;
+            if (!passageType) passageType = lastPassageType || undefined;
+        }
 
         out.push({
             text,
@@ -909,6 +926,10 @@ function parseWordOrTextBlocks(rawText: string): RawBulkItem[] {
     let curYear = '';
     let curCategory = '';
     let curRank = '';
+    let curPassageType = '';
+    let curPassageTitle = '';
+    let curPassage = '';
+    let readingPassageBody = false;
 
     const resetCurrent = () => {
         curQuestion = '';
@@ -920,9 +941,11 @@ function parseWordOrTextBlocks(rawText: string): RawBulkItem[] {
         curYear = '';
         curCategory = '';
         curRank = '';
+        readingPassageBody = false;
     };
 
     const flushCurrent = () => {
+        readingPassageBody = false;
         if (curQuestion.trim() && curOptions.every((o) => o.trim())) {
             const correctIndex = resolveCorrectIndex(curAnswerRaw, curOptions);
             if (correctIndex >= 0 && correctIndex <= 3) {
@@ -936,6 +959,9 @@ function parseWordOrTextBlocks(rawText: string): RawBulkItem[] {
                     year: curYear.trim() || undefined,
                     category: curCategory.trim() || undefined,
                     rank: curRank.trim() || undefined,
+                    passageType: curPassageType.trim() || undefined,
+                    passageTitle: curPassageTitle.trim() || undefined,
+                    passage: curPassage.trim() || undefined,
                 });
             }
         }
@@ -956,6 +982,41 @@ function parseWordOrTextBlocks(rawText: string): RawBulkItem[] {
             ) ||
             /^[1-9]\.\s*(fill in your questions|separate each question|valid ranks\s*:|correct choices\s*:)/i.test(line)
         ) {
+            continue;
+        }
+
+        const pTypeMatch = line.match(/^(?:passage\s*type|text\s*type|literary\s*type)\s*[:=\-]\s*(.+)$/i);
+        if (pTypeMatch) {
+            if (curQuestion && curOptions.every((o) => o.trim())) flushCurrent();
+            readingPassageBody = false;
+            curPassageType = pTypeMatch[1].trim().toLowerCase();
+            continue;
+        }
+
+        const pTitleMatch = line.match(/^(?:passage\s*title|story\s*title|poem\s*title)\s*[:=\-]\s*(.+)$/i);
+        if (pTitleMatch) {
+            if (curQuestion && curOptions.every((o) => o.trim())) flushCurrent();
+            readingPassageBody = false;
+            curPassageTitle = pTitleMatch[1].trim();
+            continue;
+        }
+
+        const pBodyMatch = line.match(/^(?:reading\s*passage|passage|story|poem)\s*[:=\-]\s*(.*)$/i);
+        if (pBodyMatch) {
+            if (curQuestion && curOptions.every((o) => o.trim())) flushCurrent();
+            const val = pBodyMatch[1].trim();
+            if (/^(none|clear)$/i.test(val)) {
+                curPassage = '';
+                curPassageTitle = '';
+                curPassageType = '';
+                readingPassageBody = false;
+            } else {
+                curPassage = val;
+                if (!curPassageType && /^(story|poem)/i.test(line)) {
+                    curPassageType = line.match(/^(story|poem)/i)?.[1].toLowerCase() || '';
+                }
+                readingPassageBody = true;
+            }
             continue;
         }
 
@@ -1021,7 +1082,13 @@ function parseWordOrTextBlocks(rawText: string): RawBulkItem[] {
         const qPrefixMatch = line.match(/^(?:question\s*\d*|q\d+|\d+)\s*[:.)\-]\s*(.+)$/i);
         if (qPrefixMatch) {
             if (curQuestion) flushCurrent();
+            readingPassageBody = false;
             curQuestion = qPrefixMatch[1].trim();
+            continue;
+        }
+
+        if (readingPassageBody && !curQuestion) {
+            curPassage = curPassage ? `${curPassage}\n${line}` : line;
             continue;
         }
     }
@@ -3839,18 +3906,18 @@ export const handler = router({
             }
 
             const existingQuestions = await allQuestions();
-            const existingKeys = new Set(
-                existingQuestions.map(
-                    (eq: any) =>
-                        `${eq.subjectId}|${eq.level}|${String(eq.text || '')
-                            .trim()
-                            .toLowerCase()
-                            .replace(/\s+/g, ' ')}`
-                )
-            );
+            const existingByKey = new Map<string, any>();
+            for (const eq of existingQuestions as any[]) {
+                const k = `${eq.subjectId}|${eq.level}|${String(eq.text || '')
+                    .trim()
+                    .toLowerCase()
+                    .replace(/\s+/g, ' ')}`;
+                existingByKey.set(k, eq);
+            }
 
             const now = Date.now();
             const records: any[] = [];
+            let updatedExisting = 0;
             let skippedDuplicateOptions = 0;
             let skippedDuplicateQuestions = 0;
 
@@ -3877,11 +3944,22 @@ export const handler = router({
                 }
 
                 const dupKey = `${targetSubjectId}|${targetLevel}|${item.text.trim().toLowerCase().replace(/\s+/g, ' ')}`;
-                if (existingKeys.has(dupKey)) {
-                    skippedDuplicateQuestions++;
+                const existingMatch = existingByKey.get(dupKey);
+                if (existingMatch) {
+                    if ((item.passage || item.passageTitle) && existingMatch.id) {
+                        await db.update('questions', String(existingMatch.id), {
+                            ...(item.passage ? { passage: item.passage } : {}),
+                            ...(item.passageTitle ? { passageTitle: item.passageTitle } : {}),
+                            ...(item.passageType ? { passageType: item.passageType } : {}),
+                            updatedAt: Date.now(),
+                        });
+                        updatedExisting++;
+                    } else {
+                        skippedDuplicateQuestions++;
+                    }
                     continue;
                 }
-                existingKeys.add(dupKey);
+                existingByKey.set(dupKey, { id: '' });
 
                 records.push({
                     subjectId: targetSubjectId,
@@ -3904,6 +3982,7 @@ export const handler = router({
             return json(
                 {
                     imported: ids.length,
+                    updated: updatedExisting,
                     skippedDuplicateOptions,
                     skippedDuplicateQuestions,
                     questions: records.map((r, i) => ({ id: ids[i], ...r })),

@@ -2453,6 +2453,9 @@ function parseTableRowsToItems($rows) {
 
     $startRow = $hasHeader ? 1 : 0;
     $out = [];
+    $lastPassage = null;
+    $lastPassageTitle = null;
+    $lastPassageType = null;
     for ($r = $startRow; $r < count($rows); $r++) {
         $row = $rows[$r];
         $text = trim((string)($row[$qIdx] ?? ''));
@@ -2477,6 +2480,19 @@ function parseTableRowsToItems($rows) {
         $passageType = ($passageTypeIdx >= 0 && isset($row[$passageTypeIdx])) ? strtolower(trim((string)$row[$passageTypeIdx])) : null;
         $passageTitle = ($passageTitleIdx >= 0 && isset($row[$passageTitleIdx])) ? trim((string)$row[$passageTitleIdx]) : null;
         $passage = ($passageIdx >= 0 && isset($row[$passageIdx])) ? trim((string)$row[$passageIdx]) : null;
+
+        if ($passage !== null && $passage !== '') {
+            $lastPassage = $passage;
+            $lastPassageTitle = $passageTitle ?: null;
+            $lastPassageType = $passageType ?: 'passage';
+        } elseif ($lastPassage !== null && (
+            ($passageTitle !== null && $passageTitle !== '' && $lastPassageTitle !== null && strcasecmp($passageTitle, $lastPassageTitle) === 0) ||
+            preg_match('/\b(the\s+passage|the\s+poem|the\s+story|the\s+extract|above\s+passage|stanza|writer|author|speaker)\b/i', $text)
+        )) {
+            $passage = $lastPassage;
+            if (!$passageTitle) $passageTitle = $lastPassageTitle;
+            if (!$passageType) $passageType = $lastPassageType;
+        }
 
         $out[] = [
             'text' => $text,
@@ -2529,8 +2545,13 @@ function parseWordOrTextBlocks($rawText) {
     $curCat = '';
     $curRank = '';
     $curLvl = null;
+    $curPassageType = '';
+    $curPassageTitle = '';
+    $curPassage = '';
+    $readingPassageBody = false;
 
-    $flush = function() use (&$items, &$curQ, &$curOpts, &$curAns, &$curExp, &$curYear, &$curCat, &$curRank, &$curLvl) {
+    $flush = function() use (&$items, &$curQ, &$curOpts, &$curAns, &$curExp, &$curYear, &$curCat, &$curRank, &$curLvl, &$curPassageType, &$curPassageTitle, &$curPassage, &$readingPassageBody) {
+        $readingPassageBody = false;
         if ($curQ !== '' && count(array_filter($curOpts)) === 4) {
             $cIdx = resolveCorrectIndex($curAns, $curOpts);
             if ($cIdx >= 0 && $cIdx <= 3) {
@@ -2544,7 +2565,10 @@ function parseWordOrTextBlocks($rawText) {
                     'subjectId' => $rankId ?: null,
                     'year' => $curYear ?: null,
                     'category' => $curCat ?: null,
-                    'rank' => $curRank ?: null
+                    'rank' => $curRank ?: null,
+                    'passageType' => $curPassageType ?: null,
+                    'passageTitle' => $curPassageTitle ?: null,
+                    'passage' => $curPassage ?: null
                 ];
             }
         }
@@ -2561,6 +2585,35 @@ function parseWordOrTextBlocks($rawText) {
     foreach ($lines as $line) {
         if (preg_match('/^---+$/', $line)) {
             $flush();
+            continue;
+        }
+        if (preg_match('/^(?:passage\s*type|text\s*type|literary\s*type)\s*[:=\-]\s*(.+)$/i', $line, $m)) {
+            if ($curQ !== '' && count(array_filter($curOpts)) === 4) $flush();
+            $readingPassageBody = false;
+            $curPassageType = strtolower(trim($m[1]));
+            continue;
+        }
+        if (preg_match('/^(?:passage\s*title|story\s*title|poem\s*title)\s*[:=\-]\s*(.+)$/i', $line, $m)) {
+            if ($curQ !== '' && count(array_filter($curOpts)) === 4) $flush();
+            $readingPassageBody = false;
+            $curPassageTitle = trim($m[1]);
+            continue;
+        }
+        if (preg_match('/^(?:reading\s*passage|passage|story|poem)\s*[:=\-]\s*(.*)$/i', $line, $m)) {
+            if ($curQ !== '' && count(array_filter($curOpts)) === 4) $flush();
+            $val = trim($m[1]);
+            if (strtolower($val) === 'none' || strtolower($val) === 'clear') {
+                $curPassage = '';
+                $curPassageTitle = '';
+                $curPassageType = '';
+                $readingPassageBody = false;
+            } else {
+                $curPassage = $val;
+                if ($curPassageType === '' && preg_match('/^(story|poem)/i', $line, $tm)) {
+                    $curPassageType = strtolower($tm[1]);
+                }
+                $readingPassageBody = true;
+            }
             continue;
         }
         if (preg_match('/^(?:year|exam\s*year)\s*[:=\-]\s*(.+)$/i', $line, $m)) {
@@ -2611,7 +2664,12 @@ function parseWordOrTextBlocks($rawText) {
         }
         if (preg_match('/^(?:question\s*\d*|q\d+|\d+)\s*[:.)\-]\s*(.+)$/i', $line, $m)) {
             if ($curQ !== '') $flush();
+            $readingPassageBody = false;
             $curQ = trim($m[1]);
+            continue;
+        }
+        if ($readingPassageBody && $curQ === '') {
+            $curPassage = $curPassage === '' ? $line : ($curPassage . "\n" . $line);
             continue;
         }
     }
@@ -2787,16 +2845,17 @@ if ($route === 'admin/questions/bulk' && $method === 'POST') {
         errorOut('No valid questions found in the uploaded file. Please make sure each question has question text, 4 answer options (A–D), and a correct answer (A, B, C, or D).', 400);
     }
 
-    $existingBankTexts = [];
-    foreach (($db['questions'] ?? []) as $eq) {
+    $existingBankIndex = [];
+    foreach (($db['questions'] ?? []) as $eqIdx => $eq) {
         $normTxt = strtolower(preg_replace('/\s+/', ' ', trim((string)($eq['text'] ?? ''))));
         if ($normTxt !== '') {
-            $existingBankTexts[$eq['subjectId'] . '|' . $eq['level'] . '|' . $normTxt] = true;
+            $existingBankIndex[$eq['subjectId'] . '|' . $eq['level'] . '|' . $normTxt] = $eqIdx;
         }
     }
 
     $now = round(microtime(true) * 1000);
     $addedRecords = [];
+    $updatedExisting = 0;
     $skippedDuplicateOptions = 0;
     $skippedDuplicateQuestions = 0;
 
@@ -2840,11 +2899,20 @@ if ($route === 'admin/questions/bulk' && $method === 'POST') {
         $qText = trim((string)$item['text']);
         $normTxt = strtolower(preg_replace('/\s+/', ' ', $qText));
         $dupKey = $targetSubjectId . '|' . $targetLevel . '|' . $normTxt;
-        if (isset($existingBankTexts[$dupKey])) {
-            $skippedDuplicateQuestions++;
+        if (isset($existingBankIndex[$dupKey])) {
+            $eIdx = $existingBankIndex[$dupKey];
+            $hasNewPassage = !empty($item['passage']) || !empty($item['passageTitle']);
+            if ($hasNewPassage && $eIdx !== true) {
+                $db['questions'][$eIdx]['passage'] = !empty($item['passage']) ? trim((string)$item['passage']) : ($db['questions'][$eIdx]['passage'] ?? null);
+                $db['questions'][$eIdx]['passageTitle'] = !empty($item['passageTitle']) ? trim((string)$item['passageTitle']) : ($db['questions'][$eIdx]['passageTitle'] ?? null);
+                $db['questions'][$eIdx]['passageType'] = !empty($item['passageType']) ? trim((string)$item['passageType']) : ($db['questions'][$eIdx]['passageType'] ?? null);
+                $updatedExisting++;
+            } else {
+                $skippedDuplicateQuestions++;
+            }
             continue;
         }
-        $existingBankTexts[$dupKey] = true;
+        $existingBankIndex[$dupKey] = true;
 
         $newQ = [
             'id' => generateUuid(),
@@ -2867,12 +2935,13 @@ if ($route === 'admin/questions/bulk' && $method === 'POST') {
         $addedRecords[] = $newQ;
     }
 
-    if (count($addedRecords) > 0) {
+    if (count($addedRecords) > 0 || $updatedExisting > 0) {
         saveDb($db);
     }
 
     jsonOut([
         'imported' => count($addedRecords),
+        'updated' => $updatedExisting,
         'skippedDuplicateOptions' => $skippedDuplicateOptions,
         'skippedDuplicateQuestions' => $skippedDuplicateQuestions,
         'questions' => $addedRecords
