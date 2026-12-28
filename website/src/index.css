@@ -374,3 +374,40 @@ a { color: inherit; }
     .four-cols { grid-template-columns: 1fr; }
     .term-body { font-size: 0.78rem; }
 }
+
+/* ---------- Single-Page A4 Report Card Print ---------- */
+@media print {
+    @page {
+        size: A4 portrait;
+        margin: 8mm;
+    }
+    html, body, #root {
+        background: #ffffff !important;
+        height: auto !important;
+        min-height: 0 !important;
+        overflow: visible !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+    .report-card-print-overlay {
+        position: static !important;
+        inset: auto !important;
+        background: transparent !important;
+        padding: 0 !important;
+        display: block !important;
+        overflow: visible !important;
+    }
+    .report-card-print-sheet {
+        max-width: 100% !important;
+        width: 100% !important;
+        max-height: none !important;
+        overflow: visible !important;
+        box-shadow: none !important;
+        border: none !important;
+        border-radius: 0 !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+}

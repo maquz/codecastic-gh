@@ -776,7 +776,7 @@ export default function SchoolHubPortal() {
                 </div>
             </header>
 
-            <div className="mx-auto flex w-full max-w-7xl flex-1 gap-6 px-4 py-6 sm:px-6">
+            <div className={`mx-auto flex w-full max-w-7xl flex-1 gap-6 px-4 py-6 sm:px-6 ${reportCardStudentId ? 'print:hidden' : ''}`}>
                 {/* Role-Enforced Sidebar */}
                 <aside className="hidden lg:block w-60 shrink-0 print:hidden">
                     <nav className="sticky top-20 space-y-1 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-2xs">
@@ -4344,12 +4344,12 @@ function ReportCardModal({
 
     const exportCsv = () => {
         const rows = [
-            ['Subject', 'CA (40)', 'Exam (60)', 'Total (100)', 'WAEC Grade', 'Grade Remark', 'Performance Descriptor', 'Teacher Comment'],
+            ['Subject', 'CA (40)', 'Exam (60)', 'Total (100)', 'Grade', 'Grade Description', 'Remark'],
             ...displayedRows.map(({ subjectLabel, grade }) => {
-                if (!grade) return [subjectLabel, '—', '—', '—', '—', '—', '—', 'Not graded yet'];
+                if (!grade) return [subjectLabel, '—', '—', '—', '—', '—', 'Pending'];
                 const wg = getWaecGradeInfo(grade.total);
                 const pd = getPerformanceDescriptor(grade.total);
-                return [subjectLabel, grade.caScore, grade.examScore, grade.total, wg.label, wg.remark, pd.label, grade.comment || ''];
+                return [subjectLabel, grade.caScore, grade.examScore, grade.total, wg.label, wg.remark, pd.label];
             }),
         ];
         const csv = '\uFEFF' + rows.map((r) => r.map((c: any) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
@@ -4363,8 +4363,8 @@ function ReportCardModal({
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4">
-            <div className="relative w-full max-w-4xl rounded-2xl bg-white p-5 sm:p-7 shadow-2xl max-h-[94vh] overflow-y-auto space-y-4">
+        <div className="report-card-print-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4">
+            <div className="report-card-print-sheet relative w-full max-w-4xl rounded-2xl bg-white p-5 sm:p-6 shadow-2xl max-h-[94vh] overflow-y-auto space-y-3 print:space-y-2">
                 <button
                     type="button"
                     onClick={onClose}
@@ -4375,56 +4375,56 @@ function ReportCardModal({
                 </button>
 
                 {/* 1 & 2. Centered Top School Details with District & Region */}
-                <div className="text-center border-b-2 border-[#364c83] pb-4 space-y-1">
-                    <h2 className="text-xl sm:text-2xl font-extrabold uppercase tracking-wide text-[#364c83]">
+                <div className="text-center border-b-2 border-[#364c83] pb-2.5 print:pb-2 space-y-0.5">
+                    <h2 className="text-lg sm:text-xl print:text-lg font-extrabold uppercase tracking-wide text-[#364c83]">
                         {school?.name || 'School Hub Academy'}
                     </h2>
-                    <p className="text-xs font-semibold text-slate-700">
+                    <p className="text-xs print:text-[11px] font-semibold text-slate-700">
                         {[school?.district, school?.region ? `${school.region} Region` : ''].filter(Boolean).join(' · ') || 'Ghana Education Service'}
                         {school?.town ? ` · ${school.town}` : ''}
                     </p>
                     {school?.motto && (
-                        <p className="text-[11px] italic text-slate-500">&ldquo;{school.motto}&rdquo;</p>
+                        <p className="text-[11px] print:text-[10px] italic text-slate-500">&ldquo;{school.motto}&rdquo;</p>
                     )}
-                    <div className="pt-1.5">
-                        <span className="inline-block rounded-full bg-[#364c83] px-4 py-1 text-[11px] font-bold uppercase tracking-wider text-white">
+                    <div className="pt-1">
+                        <span className="inline-block rounded-full bg-[#364c83] px-3.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
                             Official Terminal Report Card · {school?.academicYear || '2026/2027'} · {school?.activeTerm || 'Term 1'}
                         </span>
                     </div>
                 </div>
 
                 {/* 3 & 4. Student Info, Position Placed, Class Average, Aggregate (6 Best), Vacation & Next Term Dates */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 print:p-2 text-[11px]">
                     <div>
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Student Name</span>
-                        <strong className="text-sm text-slate-900">{student?.name}</strong>
+                        <span className="text-[9px] font-bold uppercase text-slate-400 block">Student Name</span>
+                        <strong className="text-xs text-slate-900">{student?.name}</strong>
                     </div>
                     <div>
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Class</span>
+                        <span className="text-[9px] font-bold uppercase text-slate-400 block">Class</span>
                         <strong className="text-slate-900">{student?.classSection || `Basic ${student?.gradeLevel}`}</strong>
                     </div>
                     <div>
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Position Placed</span>
+                        <span className="text-[9px] font-bold uppercase text-slate-400 block">Position Placed</span>
                         <strong className="text-[#364c83]">{positionLabel}</strong>
                     </div>
                     <div>
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Student Class Avg (Core + 2 Best)</span>
+                        <span className="text-[9px] font-bold uppercase text-slate-400 block">Student Class Avg (Core + 2 Best)</span>
                         <strong className="text-[#364c83]">
                             {classAverage}%{' '}
-                            <span className={`ml-1 inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${overallPerf.badgeClass}`}>
+                            <span className={`ml-1 inline-block rounded-full border px-1.5 py-0 text-[9px] font-bold ${overallPerf.badgeClass}`}>
                                 {overallPerf.label}
                             </span>
                         </strong>
                     </div>
                     <div>
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Aggregate (6 Best)</span>
-                        <strong className="text-emerald-700 text-sm">
+                        <span className="text-[9px] font-bold uppercase text-slate-400 block">Aggregate (6 Best)</span>
+                        <strong className="text-emerald-700">
                             {aggregateSixBest !== null ? `Aggregate ${String(aggregateSixBest).padStart(2, '0')} (${usedCount}/6 subj.)` : '—'}
                         </strong>
                     </div>
                     <div>
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Term Dates</span>
-                        <div className="font-semibold text-slate-800 text-[11px]">
+                        <span className="text-[9px] font-bold uppercase text-slate-400 block">Term Dates</span>
+                        <div className="font-semibold text-slate-800 text-[10px]">
                             Vacation: <strong>{school?.vacationDate || 'TBD'}</strong>
                             <span className="mx-1 text-slate-400">·</span>
                             Next Term: <strong>{school?.nextTermDate || 'TBD'}</strong>
@@ -4432,18 +4432,17 @@ function ReportCardModal({
                     </div>
                 </div>
 
-                {/* 5, 6, 8. Subject Scores Table with WAEC Standard Grading & Performance Descriptor */}
-                <div className="overflow-x-auto rounded-xl border border-slate-200">
-                    <table className="w-full text-left text-xs">
+                {/* 5, 6, 8. Subject Scores Table (No horizontal scrollbar; fits cleanly on A4) */}
+                <div className="rounded-xl border border-slate-200 overflow-hidden">
+                    <table className="w-full table-auto text-left text-[11px] print:text-[10px]">
                         <thead className="bg-[#364c83] text-white">
                             <tr>
-                                <th className="p-2.5">Subject</th>
-                                <th className="p-2.5 text-center">CA (40)</th>
-                                <th className="p-2.5 text-center">Exam (60)</th>
-                                <th className="p-2.5 text-center">Total (100)</th>
-                                <th className="p-2.5 text-center">WAEC Grade</th>
-                                <th className="p-2.5">Performance Remark</th>
-                                <th className="p-2.5">Teacher Comment</th>
+                                <th className="px-2.5 py-2 print:py-1.5">Subject</th>
+                                <th className="px-2 py-2 print:py-1.5 text-center whitespace-nowrap">CA (40)</th>
+                                <th className="px-2 py-2 print:py-1.5 text-center whitespace-nowrap">Exam (60)</th>
+                                <th className="px-2 py-2 print:py-1.5 text-center whitespace-nowrap">Total (100)</th>
+                                <th className="px-2 py-2 print:py-1.5 text-center whitespace-nowrap">Grade</th>
+                                <th className="px-2.5 py-2 print:py-1.5 text-center whitespace-nowrap">Remark</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200">
@@ -4451,13 +4450,12 @@ function ReportCardModal({
                                 if (!grade) {
                                     return (
                                         <tr key={subjectLabel} className="bg-white text-slate-400">
-                                            <td className="p-2.5 font-semibold text-slate-700">{subjectLabel}</td>
-                                            <td className="p-2.5 text-center">—</td>
-                                            <td className="p-2.5 text-center">—</td>
-                                            <td className="p-2.5 text-center">—</td>
-                                            <td className="p-2.5 text-center">—</td>
-                                            <td className="p-2.5">—</td>
-                                            <td className="p-2.5 text-[11px] italic">Pending score entry</td>
+                                            <td className="px-2.5 py-1.5 print:py-1 font-semibold text-slate-700">{subjectLabel}</td>
+                                            <td className="px-2 py-1.5 print:py-1 text-center">—</td>
+                                            <td className="px-2 py-1.5 print:py-1 text-center">—</td>
+                                            <td className="px-2 py-1.5 print:py-1 text-center">—</td>
+                                            <td className="px-2 py-1.5 print:py-1 text-center">—</td>
+                                            <td className="px-2.5 py-1.5 print:py-1 text-center italic text-[10px]">Pending</td>
                                         </tr>
                                     );
                                 }
@@ -4465,19 +4463,18 @@ function ReportCardModal({
                                 const pd = getPerformanceDescriptor(grade.total);
                                 return (
                                     <tr key={grade.id || subjectLabel} className="bg-white">
-                                        <td className="p-2.5 font-bold text-slate-900">{subjectLabel}</td>
-                                        <td className="p-2.5 text-center">{grade.caScore}</td>
-                                        <td className="p-2.5 text-center">{grade.examScore}</td>
-                                        <td className="p-2.5 text-center font-bold text-slate-900">{grade.total}%</td>
-                                        <td className="p-2.5 text-center font-bold text-[#364c83]">
-                                            {wg.label} <span className="text-[10px] font-normal text-slate-500">({wg.remark})</span>
+                                        <td className="px-2.5 py-1.5 print:py-1 font-bold text-slate-900">{subjectLabel}</td>
+                                        <td className="px-2 py-1.5 print:py-1 text-center">{grade.caScore}</td>
+                                        <td className="px-2 py-1.5 print:py-1 text-center">{grade.examScore}</td>
+                                        <td className="px-2 py-1.5 print:py-1 text-center font-bold text-slate-900">{grade.total}%</td>
+                                        <td className="px-2 py-1.5 print:py-1 text-center font-bold text-[#364c83] whitespace-nowrap">
+                                            {wg.label} <span className="text-[9px] font-normal text-slate-500">({wg.remark})</span>
                                         </td>
-                                        <td className="p-2.5">
+                                        <td className="px-2.5 py-1.5 print:py-1 text-center">
                                             <span className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${pd.badgeClass}`}>
                                                 {pd.label}
                                             </span>
                                         </td>
-                                        <td className="p-2.5 text-slate-600">{grade.comment || '—'}</td>
                                     </tr>
                                 );
                             })}
@@ -4485,11 +4482,11 @@ function ReportCardModal({
                     </table>
                 </div>
 
-                {/* 6 & 8. WAEC Standard Grading & Performance Descriptive Remarks Legend */}
-                <div className="grid gap-3 sm:grid-cols-2 text-[10px]">
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
-                        <div className="font-bold uppercase tracking-wide text-slate-700">WAEC Standard Grading Key</div>
-                        <div className="grid grid-cols-3 gap-x-2 gap-y-1 text-slate-600">
+                {/* 6 & 8. System Grading Scale & Performance Descriptive Remarks Legend */}
+                <div className="grid gap-2.5 sm:grid-cols-2 text-[10px] print:text-[9px]">
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 print:p-2 space-y-1">
+                        <div className="font-bold uppercase tracking-wide text-slate-700">System Grading Scale</div>
+                        <div className="grid grid-cols-3 gap-x-2 gap-y-0.5 text-slate-600">
                             {WAEC_GRADE_SCALE.map((w) => (
                                 <div key={w.grade}>
                                     <strong>{w.label}:</strong> {w.range} ({w.remark})
@@ -4497,24 +4494,24 @@ function ReportCardModal({
                             ))}
                         </div>
                     </div>
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 print:p-2 space-y-1">
                         <div className="font-bold uppercase tracking-wide text-slate-700">Performance Descriptive Remarks</div>
-                        <div className="grid grid-cols-2 gap-1.5 text-slate-700">
+                        <div className="grid grid-cols-2 gap-1 text-slate-700">
                             <div><strong>Advanced:</strong> 80 – 100%</div>
                             <div><strong>Proficient:</strong> 60 – 79%</div>
                             <div><strong>Basic:</strong> 50 – 59%</div>
                             <div><strong>Below Basic:</strong> 0 – 49%</div>
                         </div>
-                        <div className="pt-1 text-[10px] text-slate-500 border-t border-slate-200">
+                        <div className="pt-1 text-[9px] text-slate-500 border-t border-slate-200">
                             <strong>Class Average &amp; 6-Best Aggregate:</strong> Calculated from Mathematics, Science, English Language, History + 2 best elective subjects.
                         </div>
                     </div>
                 </div>
 
                 {/* 10. Conduct, Interest, Attendance & Teacher Remarks */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs space-y-2">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 print:p-2 text-[11px] print:text-[10px] space-y-1.5">
                     <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                        <span className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
                             Conduct, Interest, Attendance &amp; Teacher Remarks
                         </span>
                         {canEditMeta && !editingMeta && (
@@ -4554,27 +4551,27 @@ function ReportCardModal({
                             </div>
                         </form>
                     ) : (
-                        <div className="grid gap-2 sm:grid-cols-2">
+                        <div className="grid gap-1 sm:grid-cols-3">
                             <div><strong>Conduct:</strong> {conduct}</div>
                             <div><strong>Interest:</strong> {interest}</div>
                             <div><strong>Attendance:</strong> {presentDays} / {attendance.length} days present</div>
-                            <div className="sm:col-span-2"><strong>Class Teacher&apos;s Remarks:</strong> {teacherRemarks}</div>
+                            <div className="sm:col-span-3"><strong>Class Teacher&apos;s Remarks:</strong> {teacherRemarks}</div>
                         </div>
                     )}
                 </div>
 
                 {/* 11. Class Teacher & Headteacher Signature / Stamp */}
-                <div className="grid grid-cols-2 gap-6 pt-4 text-xs text-slate-700">
-                    <div className="border-t border-dashed border-slate-400 pt-2 text-center">
+                <div className="grid grid-cols-2 gap-6 pt-3 print:pt-2 text-[11px] print:text-[10px] text-slate-700">
+                    <div className="border-t border-dashed border-slate-400 pt-1.5 text-center">
                         <div className="font-bold text-slate-900">Class Teacher&apos;s Signature / Stamp</div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">Date: ______________________</div>
+                        <div className="text-[9px] text-slate-400 mt-0.5">Date: ______________________</div>
                     </div>
-                    <div className="border-t border-dashed border-slate-400 pt-2 text-center">
+                    <div className="border-t border-dashed border-slate-400 pt-1.5 text-center">
                         <div className="font-bold text-slate-900">
                             Headteacher&apos;s Signature / Official Stamp
                             {school?.headteacherName ? ` (${school.headteacherName})` : ''}
                         </div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">Date: ______________________</div>
+                        <div className="text-[9px] text-slate-400 mt-0.5">Date: ______________________</div>
                     </div>
                 </div>
 
