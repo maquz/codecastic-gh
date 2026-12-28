@@ -238,13 +238,13 @@ export default function SchoolHubPortal() {
                 id: 'lessons',
                 label: 'Lesson Hub',
                 icon: FileText,
-                roles: ['principal', 'teacher', 'student'],
+                roles: ['principal', 'teacher'],
             },
             {
                 id: 'finance',
                 label: hubRole === 'principal' ? 'Fees & Finance' : 'Fees & Receipts',
                 icon: Wallet,
-                roles: ['principal', 'parent', 'student'], // Strictly hidden from Teachers!
+                roles: ['principal', 'parent'], // Strictly hidden from Teachers & Students
             },
             { id: 'communication', label: 'Communication Hub', icon: MessageSquare, roles: ['principal', 'teacher', 'student', 'parent'] },
             { id: 'settings', label: 'School Setup', icon: Settings, roles: ['principal'] }, // Principal only!
@@ -954,8 +954,14 @@ export default function SchoolHubPortal() {
                         />
                     )}
 
-                    {/* MODULE 8: EXAMHUB (SCOPED TO SCHOOL LEVEL ONLY) */}
-                    {activeModule === 'examhub' && <ExamHubModule school={school} />}
+                    {/* MODULE 8: EXAMHUB (SCOPED TO SCHOOL LEVEL ONLY; PARENTS VIEW WARD PERFORMANCE) */}
+                    {activeModule === 'examhub' && (
+                        <ExamHubModule
+                            school={school}
+                            hubRole={hubRole}
+                            token={token}
+                        />
+                    )}
                 </main>
             </div>
 
@@ -1017,7 +1023,7 @@ function DashboardModule({
                         className="inline-flex items-center gap-1.5 rounded-xl bg-[#364c83] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#1f2d57]"
                     >
                         <GraduationCap size={14} />
-                        Open ExamHub
+                        {hubRole === 'parent' ? "View Wards' ExamHub Performance" : 'Open ExamHub'}
                     </button>
                 </div>
             </div>
@@ -3786,7 +3792,251 @@ function LessonHubModule({ hubRole, isSystemSuperAdmin, user, token, school, les
 /* ================================================================== */
 /* MODULE 8: ExamHub (Scoped Strictly to School Level Only)           */
 /* ================================================================== */
-function ExamHubModule({ school }: { school?: any }) {
+function ExamHubModule({ school, hubRole, token }: { school?: any; hubRole?: HubRole; token?: string }) {
+    const [wardPerf, setWardPerf] = useState<any[]>([]);
+    const [loadingWardPerf, setLoadingWardPerf] = useState(false);
+    const [selectedWardId, setSelectedWardId] = useState<string>('');
+
+    useEffect(() => {
+        if (hubRole !== 'parent' || !token) return;
+        setLoadingWardPerf(true);
+        api.post('/api/schoolhub/parent/examhub-performance', { token })
+            .then((r) => {
+                const list = Array.isArray(r.data?.wards) ? r.data.wards : [];
+                setWardPerf(list);
+                if (list.length > 0 && !selectedWardId) {
+                    setSelectedWardId(String(list[0].id));
+                }
+            })
+            .catch(() => setWardPerf([]))
+            .finally(() => setLoadingWardPerf(false));
+    }, [hubRole, token]);
+
+    if (hubRole === 'parent') {
+        const activeWard = wardPerf.find((w) => String(w.id) === selectedWardId) || wardPerf[0] || null;
+
+        return (
+            <div className="space-y-5">
+                <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#364c83]">
+                            Parent Portal · Ward ExamHub Tracking
+                        </span>
+                        <h2 className="mt-1 text-xl font-extrabold text-slate-900">
+                            Wards&apos; ExamHub Performance &amp; Challenges
+                        </h2>
+                        <p className="mt-1 text-xs text-slate-600">
+                            Track your children&apos;s ExamHub tests taken, subject scores, pass rates, and areas where they need extra support. Parent accounts are view-only and cannot sit for student exams.
+                        </p>
+                    </div>
+                    {wardPerf.length > 1 && (
+                        <select
+                            value={selectedWardId}
+                            onChange={(e) => setSelectedWardId(e.target.value)}
+                            className="input !w-auto text-xs font-semibold"
+                        >
+                            {wardPerf.map((w) => (
+                                <option key={w.id} value={w.id}>
+                                    {w.name} ({w.classSection || `Basic ${w.gradeLevel}`})
+                                </option>
+                            ))}
+                        </select>
+                    )}
+                </div>
+
+                {loadingWardPerf ? (
+                    <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                        <Loader2 size={16} className="animate-spin text-[#364c83]" />
+                        Loading your wards&apos; ExamHub performance...
+                    </div>
+                ) : !activeWard ? (
+                    <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+                        No linked wards found on your parent account yet. Contact your school administrator to link your child.
+                    </div>
+                ) : (
+                    <>
+                        <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <div className="text-sm font-extrabold text-slate-900">{activeWard.name}</div>
+                                <div className="text-xs text-slate-600">
+                                    {activeWard.classSection || `Basic ${activeWard.gradeLevel}`} · Student ID:{' '}
+                                    <span className="font-mono font-semibold">{activeWard.studentCode || '—'}</span>
+                                </div>
+                            </div>
+                            <span className="rounded-full bg-white border border-indigo-200 px-3 py-1 text-xs font-bold text-[#364c83]">
+                                {activeWard.testsTaken} ExamHub {activeWard.testsTaken === 1 ? 'Test' : 'Tests'} Taken
+                            </span>
+                        </div>
+
+                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                            <StatCard
+                                label="Tests Taken"
+                                value={activeWard.testsTaken}
+                                sub="Completed ExamHub quizzes"
+                            />
+                            <StatCard
+                                label="Overall Average"
+                                value={`${activeWard.averagePercent}%`}
+                                sub="Across all attempts"
+                                accent="indigo"
+                            />
+                            <StatCard
+                                label="Best Score"
+                                value={`${activeWard.bestPercent}%`}
+                                sub="Highest ExamHub result"
+                                accent="emerald"
+                            />
+                            <StatCard
+                                label="Pass Rate"
+                                value={`${activeWard.passRate}%`}
+                                sub="Tests scored 50% or above"
+                                accent={activeWard.passRate >= 50 ? 'emerald' : 'amber'}
+                            />
+                        </div>
+
+                        {/* Challenges & Areas Needing Support */}
+                        <div className="grid gap-5 lg:grid-cols-2">
+                            <div className="rounded-2xl border border-amber-200 bg-white p-5 shadow-2xs space-y-3">
+                                <div className="flex items-center justify-between">
+                                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                                        <AlertCircle size={15} className="text-amber-600" />
+                                        Challenges &amp; Areas Needing Support
+                                    </h3>
+                                </div>
+                                {activeWard.weakSubjects.length === 0 && activeWard.challenges.length === 0 ? (
+                                    <p className="text-xs text-slate-500">
+                                        {activeWard.testsTaken === 0
+                                            ? 'Your ward has not taken any ExamHub quizzes yet.'
+                                            : 'Great progress! No weak subjects (< 60%) or flagged challenges detected.'}
+                                    </p>
+                                ) : (
+                                    <div className="space-y-3">
+                                        {activeWard.weakSubjects.length > 0 && (
+                                            <div className="space-y-1.5">
+                                                <div className="text-[11px] font-bold uppercase tracking-wide text-amber-800">
+                                                    Subjects Below 60% Average
+                                                </div>
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {activeWard.weakSubjects.map((ws: any) => (
+                                                        <span
+                                                            key={ws.subjectName}
+                                                            className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900"
+                                                        >
+                                                            {ws.subjectName}: {ws.avgPercent}% ({ws.attempts} {ws.attempts === 1 ? 'test' : 'tests'})
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                        {activeWard.challenges.length > 0 && (
+                                            <div className="space-y-1.5">
+                                                <div className="text-[11px] font-bold uppercase tracking-wide text-rose-700">
+                                                    Recent Missed Questions to Review Together
+                                                </div>
+                                                <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                                                    {activeWard.challenges.map((ch: any, idx: number) => (
+                                                        <div key={idx} className="rounded-lg border border-rose-100 bg-rose-50/50 p-2.5 text-xs">
+                                                            <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-rose-700">
+                                                                <span>{ch.subjectName}{ch.category ? ` · ${ch.category}` : ''}</span>
+                                                                <span>{fmtDate(ch.createdAt)}</span>
+                                                            </div>
+                                                            <p className="mt-0.5 text-slate-800 line-clamp-2">{ch.questionText}</p>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Subject Performance Breakdown */}
+                            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
+                                <h3 className="text-sm font-bold text-slate-900">Subject Performance Breakdown</h3>
+                                {activeWard.subjectBreakdown.length === 0 ? (
+                                    <p className="text-xs text-slate-500">No subject results recorded yet.</p>
+                                ) : (
+                                    <div className="space-y-3">
+                                        {activeWard.subjectBreakdown.map((sb: any) => (
+                                            <div key={sb.subjectName} className="space-y-1">
+                                                <div className="flex items-center justify-between text-xs">
+                                                    <span className="font-bold text-slate-800">{sb.subjectName}</span>
+                                                    <span className="text-slate-600">
+                                                        Avg: <strong>{sb.avgPercent}%</strong> · Best: {sb.bestPercent}% ({sb.attempts}{' '}
+                                                        {sb.attempts === 1 ? 'attempt' : 'attempts'})
+                                                    </span>
+                                                </div>
+                                                <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                                                    <div
+                                                        className={`h-full rounded-full ${
+                                                            sb.avgPercent >= 70
+                                                                ? 'bg-emerald-500'
+                                                                : sb.avgPercent >= 50
+                                                                ? 'bg-[#364c83]'
+                                                                : 'bg-rose-500'
+                                                        }`}
+                                                        style={{ width: `${Math.min(100, Math.max(4, sb.avgPercent))}%` }}
+                                                    />
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* Recent Tests Taken Table */}
+                        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
+                            <h3 className="text-sm font-bold text-slate-900">Recent ExamHub Tests Taken</h3>
+                            {activeWard.recentTests.length === 0 ? (
+                                <p className="text-xs text-slate-500">No ExamHub tests have been submitted by this ward yet.</p>
+                            ) : (
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-left text-xs">
+                                        <thead className="border-b border-slate-200 text-slate-500 uppercase text-[10px]">
+                                            <tr>
+                                                <th className="py-2 pr-3">Date</th>
+                                                <th className="py-2 pr-3">Subject</th>
+                                                <th className="py-2 pr-3">Level</th>
+                                                <th className="py-2 pr-3">Score</th>
+                                                <th className="py-2 pr-3">Percentage</th>
+                                                <th className="py-2">Status</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {activeWard.recentTests.map((t: any) => (
+                                                <tr key={t.id}>
+                                                    <td className="py-2.5 pr-3 text-slate-500 whitespace-nowrap">{fmtDate(t.createdAt)}</td>
+                                                    <td className="py-2.5 pr-3 font-bold text-slate-900">{t.subjectName}</td>
+                                                    <td className="py-2.5 pr-3 text-slate-600">
+                                                        {/^\d+$/.test(String(t.level)) ? `Basic ${t.level}` : String(t.level || '—')}
+                                                    </td>
+                                                    <td className="py-2.5 pr-3 font-semibold text-slate-800">
+                                                        {t.score}/{t.total}
+                                                    </td>
+                                                    <td className="py-2.5 pr-3 font-extrabold text-[#364c83]">{t.percent}%</td>
+                                                    <td className="py-2.5">
+                                                        <span
+                                                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                                                t.passed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'
+                                                            }`}
+                                                        >
+                                                            {t.beceGrade || (t.passed ? 'Passed' : 'Needs Review')}
+                                                        </span>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+                    </>
+                )}
+            </div>
+        );
+    }
+
     const rawCat = String(school?.category || 'Basic').trim().toLowerCase();
     const isBasicOnly = rawCat === 'basic';
     const isShsOnly = rawCat === 'shs';

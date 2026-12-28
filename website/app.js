@@ -15509,6 +15509,18 @@ function matchesSchool(u, schoolId, schoolCode, schoolName) {
   if (schoolName && uSchoolName && uSchoolName.toLowerCase() === schoolName.toLowerCase()) return true;
   return false;
 }
+function isDemoAccount(u) {
+  if (!u || typeof u !== "object") return false;
+  if (u.isDemo) return true;
+  const id = String(u.id || "").trim().toLowerCase();
+  const email = String(u.email || "").trim().toLowerCase();
+  const schoolId = String(u.schoolId || "").trim().toLowerCase();
+  const schoolCode = String(u.schoolCode || "").trim().toUpperCase();
+  if (id.startsWith("demo-")) return true;
+  if (schoolId === "demo-school-1" || schoolCode === "CMA-2026") return true;
+  if (email.endsWith("@cma.edu.gh")) return true;
+  return false;
+}
 function publicUser(u) {
   const em = String(u.email || "").trim().toLowerCase();
   const isSuper = isSuperAdminEmail(em) || u.adminRole === "superadmin" || u.role === "superadmin";
@@ -15552,7 +15564,8 @@ function publicUser(u) {
     linkedStudentIds: Array.isArray(u.linkedStudentIds) ? u.linkedStudentIds : [],
     region: u.region || "",
     promotionRank: u.promotionRank || "",
-    gender: u.gender || ""
+    gender: u.gender || "",
+    isDemo: isDemoAccount(u)
   };
 }
 async function getUserByToken(token) {
@@ -17294,6 +17307,11 @@ var handler = router({
       const reqTok = String(ctx.query?.token || "").trim();
       const reqUser = reqTok ? await getUserByToken(reqTok) : null;
       const reqUserId = reqUser ? String(reqUser.id) : String(ctx.query?.userId || "").trim();
+      if (reqUser && (reqUser.role === "parent" || reqUser.accountType === "parent")) {
+        return error("Parent accounts cannot sit for student exams. Please view your wards' ExamHub performance from School Hub.", 403);
+      }
+      const isDemoUser = reqUser && isDemoAccount(reqUser) || reqUserId.toLowerCase().startsWith("demo-");
+      const effectiveLimit = isDemoUser ? limitParam > 0 ? Math.min(limitParam, 5) : 5 : limitParam;
       const seenSet = /* @__PURE__ */ new Set();
       if (reqUserId) {
         if (reqUser && Array.isArray(reqUser.seenQuestionIds)) {
@@ -17320,15 +17338,15 @@ var handler = router({
       const seenQs = qs.filter((q2) => seenSet.has(String(q2.id || ""))).sort(() => Math.random() - 0.5);
       const unseenRemaining = unseenQs.length;
       if (unseenQs.length > 0) {
-        if (limitParam > 0 && unseenQs.length >= limitParam) {
-          qs = unseenQs.slice(0, limitParam);
-        } else if (limitParam > 0) {
-          qs = [...unseenQs, ...seenQs.slice(0, limitParam - unseenQs.length)];
+        if (effectiveLimit > 0 && unseenQs.length >= effectiveLimit) {
+          qs = unseenQs.slice(0, effectiveLimit);
+        } else if (effectiveLimit > 0) {
+          qs = [...unseenQs, ...seenQs.slice(0, effectiveLimit - unseenQs.length)];
         } else {
           qs = unseenQs;
         }
       } else {
-        qs = limitParam > 0 ? seenQs.slice(0, limitParam) : seenQs;
+        qs = effectiveLimit > 0 ? seenQs.slice(0, effectiveLimit) : seenQs;
       }
       const passageKeyOf = (q2) => {
         const p = String(q2?.passage || "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -17367,6 +17385,9 @@ var handler = router({
         }
       }
       qs = groupedQs;
+      if (isDemoUser && qs.length > 5) {
+        qs = qs.slice(0, 5);
+      }
       return json({
         questions: qs.map((q2) => ({
           id: q2.id,
@@ -17380,7 +17401,9 @@ var handler = router({
           year: q2.year || void 0,
           category: q2.category || void 0
         })),
-        unseenRemaining
+        unseenRemaining,
+        demoLimited: isDemoUser,
+        maxDemoQuestions: isDemoUser ? 5 : null
       });
     }
   ],
@@ -17526,35 +17549,43 @@ var handler = router({
           beceRemark = "Remedial";
         }
       }
-      await db.add("results", [
-        {
-          userId: user?.id || null,
-          studentName,
-          studentEmail,
-          schoolName,
-          level,
-          subjectId,
-          subjectName: finalSubjectName,
-          score,
-          total,
-          percent,
-          beceGrade,
-          beceGradeValue,
-          beceRemark,
-          details: review,
-          assignmentId: b.assignmentId ? String(b.assignmentId) : null,
-          createdAt: Date.now()
-        }
-      ]);
-      if (user?.id) {
-        const answeredIds = review.map((r) => String(r?.id || "")).filter(Boolean);
-        if (answeredIds.length > 0) {
-          const prevSeen = Array.isArray(user.seenQuestionIds) ? user.seenQuestionIds.map(String) : [];
-          const mergedSeen = Array.from(/* @__PURE__ */ new Set([...prevSeen, ...answeredIds]));
-          await db.update("users", user.id, { seenQuestionIds: mergedSeen });
+      const isDemoSubmission = user && isDemoAccount(user) || isDemoAccount({
+        id: b.userId,
+        email: studentEmail,
+        schoolId: b.schoolId,
+        schoolCode: b.schoolCode
+      });
+      if (!isDemoSubmission) {
+        await db.add("results", [
+          {
+            userId: user?.id || null,
+            studentName,
+            studentEmail,
+            schoolName,
+            level,
+            subjectId,
+            subjectName: finalSubjectName,
+            score,
+            total,
+            percent,
+            beceGrade,
+            beceGradeValue,
+            beceRemark,
+            details: review,
+            assignmentId: b.assignmentId ? String(b.assignmentId) : null,
+            createdAt: Date.now()
+          }
+        ]);
+        if (user?.id) {
+          const answeredIds = review.map((r) => String(r?.id || "")).filter(Boolean);
+          if (answeredIds.length > 0) {
+            const prevSeen = Array.isArray(user.seenQuestionIds) ? user.seenQuestionIds.map(String) : [];
+            const mergedSeen = Array.from(/* @__PURE__ */ new Set([...prevSeen, ...answeredIds]));
+            await db.update("users", user.id, { seenQuestionIds: mergedSeen });
+          }
         }
       }
-      return json({ score, total, totalQuestions: total, percent, beceGrade, beceGradeValue, beceRemark, review, details: review });
+      return json({ score, total, totalQuestions: total, percent, beceGrade, beceGradeValue, beceRemark, review, details: review, demoNotSaved: isDemoSubmission });
     }
   ],
   "POST /api/student/history": [
@@ -19385,6 +19416,98 @@ var handler = router({
         maskedKey,
         model
       });
+    }
+  ],
+  "POST /api/schoolhub/parent/examhub-performance": [
+    async (ctx) => {
+      const b = ctx.body || {};
+      const u = await getUserByToken(b.token);
+      if (!u) return error("Not authorised", 401);
+      const { items: allUsers } = await db.list("users", { limit: 1e4 });
+      const { items: allResults } = await db.list("results", { limit: 1e4 });
+      const linkedIds = Array.isArray(u.linkedStudentIds) ? u.linkedStudentIds.map(String) : [];
+      const parentEmail = String(u.email || "").trim().toLowerCase();
+      const children = allUsers.filter((ch) => {
+        if (linkedIds.includes(String(ch.id))) return true;
+        if (parentEmail && String(ch.guardianEmail || "").trim().toLowerCase() === parentEmail) return true;
+        return false;
+      });
+      const wards = children.map((ch) => {
+        const chId = String(ch.id);
+        const chEmail = String(ch.email || "").trim().toLowerCase();
+        const chName = String(ch.name || "").trim().toLowerCase();
+        const wardResults = allResults.filter((r) => {
+          if (String(r.userId || "") === chId) return true;
+          if (chEmail && String(r.studentEmail || "").trim().toLowerCase() === chEmail) return true;
+          if (chName && String(r.studentName || "").trim().toLowerCase() === chName) return true;
+          return false;
+        }).sort((a, c) => Number(c.createdAt || 0) - Number(a.createdAt || 0));
+        const testsTaken = wardResults.length;
+        let sumPct = 0;
+        let bestPct = 0;
+        let passCount = 0;
+        const bySubject = /* @__PURE__ */ new Map();
+        const challenges = [];
+        for (const wr of wardResults) {
+          const pct = Number(wr.percent || 0);
+          sumPct += pct;
+          if (pct > bestPct) bestPct = pct;
+          if (pct >= 50) passCount++;
+          const sName = String(wr.subjectName || "General").trim();
+          const cur = bySubject.get(sName) || { subjectName: sName, attempts: 0, sumPercent: 0, bestPercent: 0 };
+          cur.attempts++;
+          cur.sumPercent += pct;
+          if (pct > cur.bestPercent) cur.bestPercent = pct;
+          bySubject.set(sName, cur);
+          if (Array.isArray(wr.details)) {
+            for (const det of wr.details) {
+              const isRight = Boolean(det?.isCorrect || det?.correct);
+              if (!isRight && !det?.pendingReview) {
+                challenges.push({
+                  subjectName: sName,
+                  category: String(det?.category || ""),
+                  questionText: String(det?.text || ""),
+                  createdAt: Number(wr.createdAt || 0)
+                });
+              }
+            }
+          }
+        }
+        const subjectBreakdown = Array.from(bySubject.values()).map((sb) => ({
+          subjectName: sb.subjectName,
+          attempts: sb.attempts,
+          avgPercent: sb.attempts > 0 ? Math.round(sb.sumPercent / sb.attempts) : 0,
+          bestPercent: sb.bestPercent
+        }));
+        const weakSubjects = subjectBreakdown.filter((sb) => sb.avgPercent < 60);
+        return {
+          id: chId,
+          name: String(ch.name || ""),
+          studentCode: String(ch.studentCode || ""),
+          gradeLevel: ch.gradeLevel ?? 8,
+          classSection: String(ch.classSection || ""),
+          testsTaken,
+          averagePercent: testsTaken > 0 ? Math.round(sumPct / testsTaken) : 0,
+          bestPercent: bestPct,
+          passRate: testsTaken > 0 ? Math.round(passCount / testsTaken * 100) : 0,
+          subjectBreakdown,
+          weakSubjects,
+          challenges: challenges.slice(0, 12),
+          recentTests: wardResults.slice(0, 20).map((wr) => ({
+            id: String(wr.id || ""),
+            subjectName: String(wr.subjectName || "Quiz"),
+            level: String(wr.level || ""),
+            score: Number(wr.score || 0),
+            total: Number(wr.total ?? wr.totalQuestions ?? 0),
+            percent: Number(wr.percent || 0),
+            passed: Boolean(wr.passed || Number(wr.percent || 0) >= 50),
+            beceGrade: wr.beceGrade || null,
+            assignmentId: wr.assignmentId || null,
+            createdAt: Number(wr.createdAt || 0)
+          }))
+        };
+      });
+      return json({ ok: true, wards });
     }
   ],
   "POST /api/admin/ai-settings": [

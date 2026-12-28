@@ -2466,6 +2466,16 @@ function AiTutorDialog({
 /* Student Exam Interface                                              */
 /* ------------------------------------------------------------------ */
 
+function isDemoUserAccount(u: any): boolean {
+    if (!u) return false;
+    if (u.isDemo) return true;
+    const id = String(u.id || '').trim().toLowerCase();
+    const email = String(u.email || '').trim().toLowerCase();
+    const schoolId = String(u.schoolId || '').trim().toLowerCase();
+    const schoolCode = String(u.schoolCode || '').trim().toUpperCase();
+    return id.startsWith('demo-') || schoolId === 'demo-school-1' || schoolCode === 'CMA-2026' || email.endsWith('@cma.edu.gh');
+}
+
 function StudentView({
     user,
     token,
@@ -2483,6 +2493,8 @@ function StudentView({
 }) {
     const [stage, setStage] = useState<'select' | 'exam' | 'result'>('select');
     const isStaffOrAdmin = isSchoolStaffOrAdmin(user);
+    const isParentAccount = (user as any).role === 'parent' || (user as any).accountType === 'parent';
+    const isDemoUser = isDemoUserAccount(user);
     const computeInitialLevel = useCallback((): Level => {
         if (activeSlug === 'ges-promotion' || user.accountType === 'ges-promo') return 'GES-PROMO';
         if (activeSlug === 'gtle') return 'GTLE';
@@ -3014,7 +3026,8 @@ function StudentView({
             if (filterMode === 'category' && selectedCategory !== 'all') {
                 queryParts.push(`category=${encodeURIComponent(selectedCategory)}`);
             }
-            queryParts.push(`limit=${questionLimit}`);
+            const effectiveLimit = isDemoUser ? Math.min(questionLimit || 5, 5) : questionLimit;
+            queryParts.push(`limit=${effectiveLimit}`);
             if (autoBackfill) {
                 queryParts.push(`backfill=true`);
             }
@@ -3103,9 +3116,12 @@ function StudentView({
             }
             const chosenQs: ExamQ[] = [];
             for (const unit of units) {
-                if (questionLimit > 0 && chosenQs.length >= questionLimit && unit.length === 1) break;
+                if (effectiveLimit > 0 && chosenQs.length >= effectiveLimit && unit.length === 1) break;
                 chosenQs.push(...unit);
-                if (questionLimit > 0 && chosenQs.length >= questionLimit) break;
+                if (effectiveLimit > 0 && chosenQs.length >= effectiveLimit) break;
+            }
+            if (isDemoUser && chosenQs.length > 5) {
+                chosenQs.splice(5);
             }
 
             setIsOfflineSession(offlineUsed || !navigator.onLine);
@@ -3152,17 +3168,19 @@ function StudentView({
                 : questions;
             const finalQuestions = takenQuestions.length > 0 ? takenQuestions : [questions[index] || questions[0]];
 
-            try {
-                const seenKey = `codecastic_seen_qs_${user.id}`;
-                const existingRaw = localStorage.getItem(seenKey);
-                const existingArr: string[] = existingRaw ? JSON.parse(existingRaw) : [];
-                const nextSet = new Set<string>(Array.isArray(existingArr) ? existingArr.map(String) : []);
-                finalQuestions.forEach((q) => {
-                    if (q?.id) nextSet.add(String(q.id));
-                });
-                localStorage.setItem(seenKey, JSON.stringify(Array.from(nextSet)));
-            } catch {
-                // ignore storage quota errors
+            if (!isDemoUser) {
+                try {
+                    const seenKey = `codecastic_seen_qs_${user.id}`;
+                    const existingRaw = localStorage.getItem(seenKey);
+                    const existingArr: string[] = existingRaw ? JSON.parse(existingRaw) : [];
+                    const nextSet = new Set<string>(Array.isArray(existingArr) ? existingArr.map(String) : []);
+                    finalQuestions.forEach((q) => {
+                        if (q?.id) nextSet.add(String(q.id));
+                    });
+                    localStorage.setItem(seenKey, JSON.stringify(Array.from(nextSet)));
+                } catch {
+                    // ignore storage quota errors
+                }
             }
 
             if (navigator.onLine && !isOfflineSession) {
@@ -3290,11 +3308,13 @@ function StudentView({
                 isOfflineSubmitted: true,
             };
 
-            await queueOfflineResult(offlinePayload as any);
+            if (!isDemoUser) {
+                await queueOfflineResult(offlinePayload as any);
+                setPendingSyncCount((prev) => prev + 1);
+            }
             setQuestions(finalQuestions);
             setResult(offlinePayload as any);
             setStage('result');
-            setPendingSyncCount((prev) => prev + 1);
             window.scrollTo({ top: 0 });
             loadStudentStats().catch(() => undefined);
         } catch (e) {
@@ -3653,7 +3673,9 @@ function StudentView({
                                                             ? 'Text Answer Entered'
                                                             : gType === 'file_upload'
                                                             ? 'File Attached'
-                                                            : `Option ${LETTERS[gSelected]} Selected`}
+                                                            : gSelected !== undefined && gSelected !== null && LETTERS[gSelected]
+                                                            ? `Option ${LETTERS[gSelected]} Selected`
+                                                            : 'Answered'}
                                                     </span>
                                                 ) : (
                                                     <span
@@ -3757,7 +3779,9 @@ function StudentView({
                                             ? 'Text Answer Entered'
                                             : qType === 'file_upload'
                                             ? 'File Attached'
-                                            : `Option ${LETTERS[selectedOption]} Selected`}
+                                            : selectedOption !== undefined && selectedOption !== null && LETTERS[selectedOption]
+                                            ? `Option ${LETTERS[selectedOption]} Selected`
+                                            : 'Answered'}
                                     </span>
                                 ) : (
                                     <span
@@ -4547,7 +4571,38 @@ function StudentView({
                         <span>{syncMsg}</span>
                     </div>
                 )}
+
+                {isDemoUser && (
+                    <div className="mt-3 rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-xs font-semibold text-amber-900 flex items-center gap-1.5">
+                        <AlertCircle size={14} className="text-amber-600 shrink-0" />
+                        <span>
+                            Demo Account Preview: Question access is limited to 5 sample questions per quiz, and demo submissions are not saved to the database.
+                        </span>
+                    </div>
+                )}
             </div>
+
+            {isParentAccount ? (
+                <div className="rounded-2xl border border-indigo-200 bg-white p-6 shadow-xs text-center space-y-3">
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-indigo-50 text-[#364c83]">
+                        <GraduationCap size={24} />
+                    </div>
+                    <h3 className="text-base font-extrabold text-slate-900">
+                        Parent Accounts View Ward Performance in School Hub
+                    </h3>
+                    <p className="text-xs text-slate-600 max-w-md mx-auto">
+                        Parent accounts cannot sit for student exams directly. Open <strong>School Hub → ExamHub</strong> to view your wards&apos; tests taken, performance statistics, and learning challenges.
+                    </p>
+                    <button
+                        type="button"
+                        onClick={() => navigate('/school-hub')}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#364c83] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#1f2d57] cursor-pointer"
+                    >
+                        Go to School Hub (Ward Performance) →
+                    </button>
+                </div>
+            ) : (
+                <>
 
             {/* Assigned Quizzes from Subject Teacher */}
             {assignedQuizzes.length > 0 && (
@@ -5036,11 +5091,12 @@ function StudentView({
                         const isShortage = focusCount > 0 && focusCount < questionLimit;
 
                         // Calculate effective questions candidate will take
-                        const questionsToTake = isEmptyFocus
+                        const rawQuestionsToTake = isEmptyFocus
                             ? 0
                             : autoBackfill
                             ? Math.min(totalCount, questionLimit)
                             : Math.min(focusCount, questionLimit);
+                        const questionsToTake = isDemoUser ? Math.min(rawQuestionsToTake, 5) : rawQuestionsToTake;
 
                         const disabled = isEmptyFocus || totalCount === 0 || starting !== null;
 
@@ -5156,6 +5212,8 @@ function StudentView({
                     })}
                 </div>
             </div>
+                </>
+            )}
 
             {/* Recent Attempts History Modal */}
             {showRecentModal && (

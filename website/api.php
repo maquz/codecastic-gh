@@ -431,6 +431,19 @@ function isSchoolAdminRecord($u) {
     return (($u['role'] ?? '') === 'school_admin') || (($u['accountType'] ?? '') === 'school_admin');
 }
 
+function isDemoAccount($u) {
+    if (!$u || !is_array($u)) return false;
+    if (!empty($u['isDemo'])) return true;
+    $id = strtolower(trim((string)($u['id'] ?? '')));
+    $email = strtolower(trim((string)($u['email'] ?? '')));
+    $schoolId = strtolower(trim((string)($u['schoolId'] ?? '')));
+    $schoolCode = strtoupper(trim((string)($u['schoolCode'] ?? '')));
+    if ($id !== '' && strpos($id, 'demo-') === 0) return true;
+    if ($schoolId === 'demo-school-1' || $schoolCode === 'CMA-2026') return true;
+    if ($email !== '' && substr($email, -11) === '@cma.edu.gh') return true;
+    return false;
+}
+
 function matchesSchool($u, $schoolId, $schoolCode = '', $schoolName = '') {
     if (!$u || !is_array($u)) return false;
     $uSchoolId = (string)($u['schoolId'] ?? '');
@@ -494,7 +507,8 @@ function publicUser($u) {
         'linkedStudentIds' => is_array($u['linkedStudentIds'] ?? null) ? $u['linkedStudentIds'] : [],
         'region' => (string)($u['region'] ?? ''),
         'promotionRank' => (string)($u['promotionRank'] ?? ''),
-        'gender' => (string)($u['gender'] ?? '')
+        'gender' => (string)($u['gender'] ?? ''),
+        'isDemo' => isDemoAccount($u)
     ];
 }
 
@@ -941,6 +955,13 @@ if (preg_match('#^exam/([^/]+)/([^/]+)$#', $route, $matches) && strtolower($matc
     }
     $reqUser = $reqToken !== '' ? getUserByToken($db, $reqToken) : null;
     $reqUserId = $reqUser ? (string)$reqUser['id'] : trim((string)($_GET['userId'] ?? ''));
+    if ($reqUser && (($reqUser['role'] ?? '') === 'parent' || ($reqUser['accountType'] ?? '') === 'parent')) {
+        errorOut('Parent accounts cannot sit for student exams. Please view your wards\' ExamHub performance from School Hub.', 403);
+    }
+    $isDemoUser = ($reqUser && isDemoAccount($reqUser)) || ($reqUserId !== '' && strpos(strtolower($reqUserId), 'demo-') === 0);
+    if ($isDemoUser) {
+        $limitParam = $limitParam > 0 ? min($limitParam, 5) : 5;
+    }
 
     $seenSet = [];
     if ($reqUserId !== '') {
@@ -1058,7 +1079,16 @@ if (preg_match('#^exam/([^/]+)/([^/]+)$#', $route, $matches) && strtolower($matc
         ];
     }
 
-    jsonOut(['questions' => $safeQuestions, 'unseenRemaining' => $unseenRemaining]);
+    if ($isDemoUser && count($safeQuestions) > 5) {
+        $safeQuestions = array_slice($safeQuestions, 0, 5);
+    }
+
+    jsonOut([
+        'questions' => $safeQuestions,
+        'unseenRemaining' => $unseenRemaining,
+        'demoLimited' => $isDemoUser,
+        'maxDemoQuestions' => $isDemoUser ? 5 : null
+    ]);
 }
 
 // Exam Submit
@@ -1282,27 +1312,36 @@ if ($route === 'exam/submit' && $method === 'POST') {
         'createdAt' => $now
     ];
 
-    $db['results'][] = $resultRecord;
+    $isDemoSubmission = ($u && isDemoAccount($u)) || isDemoAccount([
+        'id' => $userId,
+        'email' => $studentEmail,
+        'schoolId' => (string)($b['schoolId'] ?? ''),
+        'schoolCode' => (string)($b['schoolCode'] ?? '')
+    ]);
 
-    // Persist seenQuestionIds on the student user record so subsequent quizzes avoid repeating questions
-    if ($userId !== '') {
-        $answeredIds = [];
-        foreach ($details as $det) {
-            $dqid = (string)($det['questionId'] ?? ($det['id'] ?? ''));
-            if ($dqid !== '') $answeredIds[] = $dqid;
-        }
-        if (!empty($answeredIds)) {
-            foreach ($db['users'] as $uIdx => $usr) {
-                if ((string)($usr['id'] ?? '') === $userId) {
-                    $existingSeen = is_array($usr['seenQuestionIds'] ?? null) ? array_map('strval', $usr['seenQuestionIds']) : [];
-                    $db['users'][$uIdx]['seenQuestionIds'] = array_values(array_unique(array_merge($existingSeen, $answeredIds)));
-                    break;
+    if (!$isDemoSubmission) {
+        $db['results'][] = $resultRecord;
+
+        // Persist seenQuestionIds on the student user record so subsequent quizzes avoid repeating questions
+        if ($userId !== '') {
+            $answeredIds = [];
+            foreach ($details as $det) {
+                $dqid = (string)($det['questionId'] ?? ($det['id'] ?? ''));
+                if ($dqid !== '') $answeredIds[] = $dqid;
+            }
+            if (!empty($answeredIds)) {
+                foreach ($db['users'] as $uIdx => $usr) {
+                    if ((string)($usr['id'] ?? '') === $userId) {
+                        $existingSeen = is_array($usr['seenQuestionIds'] ?? null) ? array_map('strval', $usr['seenQuestionIds']) : [];
+                        $db['users'][$uIdx]['seenQuestionIds'] = array_values(array_unique(array_merge($existingSeen, $answeredIds)));
+                        break;
+                    }
                 }
             }
         }
-    }
 
-    saveDb($db);
+        saveDb($db);
+    }
 
     jsonOut([
         'result' => $resultRecord,
@@ -1315,7 +1354,8 @@ if ($route === 'exam/submit' && $method === 'POST') {
         'beceGradeValue' => $beceGradeValue,
         'beceRemark' => $beceRemark,
         'review' => $review,
-        'details' => $details
+        'details' => $details,
+        'demoNotSaved' => $isDemoSubmission
     ]);
 }
 
@@ -1406,6 +1446,14 @@ if ($route === 'offline/sync-batch' && $method === 'POST') {
     }
 
     foreach ($submissions as $sub) {
+        if (isDemoAccount([
+            'id' => (string)($sub['userId'] ?? ''),
+            'email' => (string)($sub['studentEmail'] ?? ''),
+            'schoolId' => (string)($sub['schoolId'] ?? ''),
+            'schoolCode' => (string)($sub['schoolCode'] ?? '')
+        ])) {
+            continue;
+        }
         $subId = trim((string)($sub['id'] ?? ''));
         if ($subId === '') $subId = generateUuid();
         if (isset($existingIds[$subId])) {
@@ -6118,6 +6166,118 @@ if ($route === 'schoolhub/demo-bootstrap' && $method === 'POST') {
             ['role' => 'Parent', 'email' => 'parent@cma.edu.gh', 'password' => 'Demo123#'],
         ]
     ]);
+}
+
+if ($route === 'schoolhub/parent/examhub-performance' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user) = shRequireRole($db, $b, ['parent', 'principal', 'teacher']);
+    $schoolUsers = shScopeUsers($db['users'] ?? [], $user);
+    $cIds = shLinkedChildren($user, $schoolUsers);
+    $allResults = is_array($db['results'] ?? null) ? $db['results'] : [];
+    $wards = [];
+
+    foreach ($schoolUsers as $ch) {
+        if (!in_array((string)$ch['id'], $cIds, true)) continue;
+        $chId = (string)$ch['id'];
+        $chEmail = strtolower(trim((string)($ch['email'] ?? '')));
+        $chName = strtolower(trim((string)($ch['name'] ?? '')));
+
+        $wardResults = array_values(array_filter($allResults, function($r) use ($chId, $chEmail, $chName) {
+            if ((string)($r['userId'] ?? '') === $chId) return true;
+            if ($chEmail !== '' && strtolower(trim((string)($r['studentEmail'] ?? ''))) === $chEmail) return true;
+            if ($chName !== '' && strtolower(trim((string)($r['studentName'] ?? ''))) === $chName) return true;
+            return false;
+        }));
+
+        usort($wardResults, function($a, $b) {
+            return (int)($b['createdAt'] ?? 0) - (int)($a['createdAt'] ?? 0);
+        });
+
+        $testsTaken = count($wardResults);
+        $sumPct = 0;
+        $bestPct = 0;
+        $passCount = 0;
+        $bySubject = [];
+        $missedItems = [];
+
+        foreach ($wardResults as $wr) {
+            $pct = (int)($wr['percent'] ?? 0);
+            $sumPct += $pct;
+            if ($pct > $bestPct) $bestPct = $pct;
+            if ($pct >= 50) $passCount++;
+
+            $sName = trim((string)($wr['subjectName'] ?? 'General'));
+            if (!isset($bySubject[$sName])) {
+                $bySubject[$sName] = ['subjectName' => $sName, 'attempts' => 0, 'sumPercent' => 0, 'bestPercent' => 0];
+            }
+            $bySubject[$sName]['attempts']++;
+            $bySubject[$sName]['sumPercent'] += $pct;
+            if ($pct > $bySubject[$sName]['bestPercent']) $bySubject[$sName]['bestPercent'] = $pct;
+
+            if (is_array($wr['details'] ?? null)) {
+                foreach ($wr['details'] as $det) {
+                    $isRight = !empty($det['isCorrect']) || !empty($det['correct']);
+                    if (!$isRight && empty($det['pendingReview'])) {
+                        $missedItems[] = [
+                            'subjectName' => $sName,
+                            'category' => (string)($det['category'] ?? ''),
+                            'questionText' => (string)($det['text'] ?? ''),
+                            'createdAt' => (int)($wr['createdAt'] ?? 0)
+                        ];
+                    }
+                }
+            }
+        }
+
+        $subjectBreakdown = [];
+        $weakSubjects = [];
+        foreach ($bySubject as $sb) {
+            $avgS = $sb['attempts'] > 0 ? round($sb['sumPercent'] / $sb['attempts']) : 0;
+            $row = [
+                'subjectName' => $sb['subjectName'],
+                'attempts' => $sb['attempts'],
+                'avgPercent' => $avgS,
+                'bestPercent' => $sb['bestPercent']
+            ];
+            $subjectBreakdown[] = $row;
+            if ($avgS < 60) {
+                $weakSubjects[] = $row;
+            }
+        }
+
+        $recentTests = array_map(function($wr) {
+            return [
+                'id' => (string)($wr['id'] ?? ''),
+                'subjectName' => (string)($wr['subjectName'] ?? 'Quiz'),
+                'level' => (string)($wr['level'] ?? ''),
+                'score' => (int)($wr['score'] ?? 0),
+                'total' => (int)($wr['total'] ?? ($wr['totalQuestions'] ?? 0)),
+                'percent' => (int)($wr['percent'] ?? 0),
+                'passed' => !empty($wr['passed']) || ((int)($wr['percent'] ?? 0) >= 50),
+                'beceGrade' => $wr['beceGrade'] ?? null,
+                'assignmentId' => $wr['assignmentId'] ?? null,
+                'createdAt' => (int)($wr['createdAt'] ?? 0)
+            ];
+        }, array_slice($wardResults, 0, 20));
+
+        $wards[] = [
+            'id' => $chId,
+            'name' => (string)($ch['name'] ?? ''),
+            'studentCode' => (string)($ch['studentCode'] ?? ''),
+            'gradeLevel' => $ch['gradeLevel'] ?? 8,
+            'classSection' => (string)($ch['classSection'] ?? ''),
+            'testsTaken' => $testsTaken,
+            'averagePercent' => $testsTaken > 0 ? round($sumPct / $testsTaken) : 0,
+            'bestPercent' => $bestPct,
+            'passRate' => $testsTaken > 0 ? round(($passCount / $testsTaken) * 100) : 0,
+            'subjectBreakdown' => $subjectBreakdown,
+            'weakSubjects' => $weakSubjects,
+            'challenges' => array_slice($missedItems, 0, 12),
+            'recentTests' => $recentTests
+        ];
+    }
+
+    jsonOut(['ok' => true, 'wards' => $wards]);
 }
 
 if ($route === 'schoolhub/dashboard' && $method === 'POST') {
