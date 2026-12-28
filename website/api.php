@@ -6100,13 +6100,17 @@ function shCalcGrade($ca, $exam) {
     $ca = max(0, min(40, (float)$ca));
     $exam = max(0, min(60, (float)$exam));
     $total = round($ca + $exam, 1);
-    $letter = 'F'; $gpa = 0.0; $remark = 'Needs Improvement';
-    if ($total >= 80) { $letter = 'A'; $gpa = 4.0; $remark = 'Excellent'; }
-    elseif ($total >= 70) { $letter = 'B+'; $gpa = 3.5; $remark = 'Very Good'; }
-    elseif ($total >= 60) { $letter = 'B'; $gpa = 3.0; $remark = 'Good'; }
-    elseif ($total >= 50) { $letter = 'C'; $gpa = 2.0; $remark = 'Credit'; }
-    elseif ($total >= 40) { $letter = 'D'; $gpa = 1.0; $remark = 'Pass'; }
-    return ['caScore' => $ca, 'examScore' => $exam, 'total' => $total, 'percent' => $total, 'letter' => $letter, 'gpa' => $gpa, 'remark' => $remark];
+    $gradeNum = 9; $letter = 'Grade 9'; $gpa = 0.0; $remark = 'Lowest';
+    if ($total >= 90) { $gradeNum = 1; $letter = 'Grade 1'; $gpa = 4.0; $remark = 'Highest'; }
+    elseif ($total >= 80) { $gradeNum = 2; $letter = 'Grade 2'; $gpa = 3.7; $remark = 'Higher'; }
+    elseif ($total >= 70) { $gradeNum = 3; $letter = 'Grade 3'; $gpa = 3.3; $remark = 'High'; }
+    elseif ($total >= 60) { $gradeNum = 4; $letter = 'Grade 4'; $gpa = 3.0; $remark = 'High Average'; }
+    elseif ($total >= 55) { $gradeNum = 5; $letter = 'Grade 5'; $gpa = 2.5; $remark = 'Average'; }
+    elseif ($total >= 50) { $gradeNum = 6; $letter = 'Grade 6'; $gpa = 2.0; $remark = 'Low Average'; }
+    elseif ($total >= 40) { $gradeNum = 7; $letter = 'Grade 7'; $gpa = 1.5; $remark = 'Low'; }
+    elseif ($total >= 35) { $gradeNum = 8; $letter = 'Grade 8'; $gpa = 1.0; $remark = 'Lower'; }
+    $proficiency = $total >= 80 ? 'Advanced' : ($total >= 60 ? 'Proficient' : ($total >= 50 ? 'Basic' : 'Below Basic'));
+    return ['caScore' => $ca, 'examScore' => $exam, 'total' => $total, 'percent' => $total, 'gradeNum' => $gradeNum, 'letter' => $letter, 'gpa' => $gpa, 'remark' => $remark, 'proficiency' => $proficiency];
 }
 
 function shInvoiceStatus($total, $paid, $dueDate = '') {
@@ -6344,7 +6348,7 @@ if ($route === 'schoolhub/settings/save' && $method === 'POST') {
     $updated = null;
     foreach (($db['schools'] ?? []) as $idx => $s) {
         if (($s['id'] ?? '') === ($user['schoolId'] ?? '')) {
-            foreach (['name', 'category', 'academicYear', 'activeTerm', 'motto', 'phone', 'address', 'region', 'district', 'town'] as $k) {
+            foreach (['name', 'category', 'academicYear', 'activeTerm', 'vacationDate', 'nextTermDate', 'headteacherName', 'motto', 'phone', 'address', 'region', 'district', 'town'] as $k) {
                 if (isset($b[$k])) $s[$k] = trim((string)$b[$k]);
             }
             $s['updatedAt'] = round(microtime(true) * 1000);
@@ -6545,12 +6549,48 @@ if ($route === 'schoolhub/timetable/delete' && $method === 'POST') {
 if ($route === 'schoolhub/grades/list' && $method === 'POST') {
     $b = getJsonBody(); list($user, $hubRole) = shRequireRole($db, $b);
     $list = shFilterBySchool($db['schoolhub_grades'] ?? [], $user);
-    if ($hubRole === 'student') $list = array_values(array_filter($list, function($g) use ($user) { return ($g['studentId'] ?? '') === $user['id']; }));
-    elseif ($hubRole === 'parent') {
+    $metaList = shFilterBySchool($db['schoolhub_report_meta'] ?? [], $user);
+    if ($hubRole === 'student') {
+        $list = array_values(array_filter($list, function($g) use ($user) { return ($g['studentId'] ?? '') === $user['id']; }));
+        $metaList = array_values(array_filter($metaList, function($m) use ($user) { return ($m['studentId'] ?? '') === $user['id']; }));
+    } elseif ($hubRole === 'parent') {
         $cIds = shLinkedChildren($user, shScopeUsers($db['users'], $user));
         $list = array_values(array_filter($list, function($g) use ($cIds) { return in_array((string)($g['studentId'] ?? ''), $cIds, true); }));
+        $metaList = array_values(array_filter($metaList, function($m) use ($cIds) { return in_array((string)($m['studentId'] ?? ''), $cIds, true); }));
     }
-    jsonOut(['ok' => true, 'grades' => $list]);
+    jsonOut(['ok' => true, 'grades' => $list, 'reportMeta' => $metaList]);
+}
+
+if ($route === 'schoolhub/report-meta/save' && $method === 'POST') {
+    $b = getJsonBody(); list($user) = shRequireRole($db, $b, ['principal', 'teacher']);
+    $sid = trim((string)($b['studentId'] ?? ''));
+    if ($sid === '') errorOut('Student ID is required', 400);
+    $term = trim((string)($b['term'] ?? 'Term 1'));
+    $rec = [
+        'id' => generateUuid(),
+        'schoolId' => $user['schoolId'] ?? '',
+        'schoolCode' => $user['schoolCode'] ?? '',
+        'studentId' => $sid,
+        'term' => $term,
+        'conduct' => trim((string)($b['conduct'] ?? '')),
+        'interest' => trim((string)($b['interest'] ?? '')),
+        'teacherRemarks' => trim((string)($b['teacherRemarks'] ?? '')),
+        'updatedBy' => $user['name'] ?? '',
+        'updatedAt' => round(microtime(true) * 1000)
+    ];
+    if (!isset($db['schoolhub_report_meta'])) $db['schoolhub_report_meta'] = [];
+    $updated = false;
+    foreach ($db['schoolhub_report_meta'] as $i => $m) {
+        if (($m['studentId'] ?? '') === $sid && ($m['term'] ?? 'Term 1') === $term) {
+            $rec['id'] = $m['id'];
+            $db['schoolhub_report_meta'][$i] = $rec;
+            $updated = true;
+            break;
+        }
+    }
+    if (!$updated) $db['schoolhub_report_meta'][] = $rec;
+    saveDb($db);
+    jsonOut(['ok' => true, 'meta' => $rec]);
 }
 
 if ($route === 'schoolhub/grades/save' && $method === 'POST') {

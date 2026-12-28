@@ -76,14 +76,17 @@ const ROLE_BADGE_CLASSES: Record<HubRole, string> = {
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 const SUBJECT_LIST = [
+    'English Language',
     'Mathematics',
-    'English',
     'Science',
+    'History',
     'Computing',
     'Social Studies',
     'Career Technology',
     'Religious & Moral Education (RME)',
-    'History',
+    'French',
+    'Creative Arts',
+    'Ghanaian Language',
     'ICT',
 ];
 
@@ -163,6 +166,7 @@ export default function SchoolHubPortal() {
     const [attendanceRecords, setAttendanceRecords] = useState<any[]>([]);
     const [timetable, setTimetable] = useState<any[]>([]);
     const [grades, setGrades] = useState<any[]>([]);
+    const [reportMeta, setReportMeta] = useState<any[]>([]);
     const [materials, setMaterials] = useState<any[]>([]);
     const [submissions, setSubmissions] = useState<any[]>([]);
     const [lessons, setLessons] = useState<any[]>([]);
@@ -284,7 +288,10 @@ export default function SchoolHubPortal() {
                 ),
                 api.post('/api/schoolhub/attendance/list', { token: tok }).then((r) => setAttendanceRecords(r.data.records || [])),
                 api.post('/api/schoolhub/timetable/list', { token: tok }).then((r) => setTimetable(r.data.timetable || [])),
-                api.post('/api/schoolhub/grades/list', { token: tok }).then((r) => setGrades(r.data.grades || [])),
+                api.post('/api/schoolhub/grades/list', { token: tok }).then((r) => {
+                    setGrades(r.data.grades || []);
+                    setReportMeta(r.data.reportMeta || []);
+                }),
                 api.post('/api/schoolhub/materials/list', { token: tok }).then((r) => {
                     setMaterials(r.data.materials || []);
                     setSubmissions(r.data.submissions || []);
@@ -971,7 +978,13 @@ export default function SchoolHubPortal() {
                     student={sisData.students.find((s) => s.id === reportCardStudentId) || user}
                     school={school}
                     grades={grades.filter((g) => g.studentId === reportCardStudentId)}
+                    allGrades={grades}
+                    allStudents={sisData.students}
                     attendance={attendanceRecords.filter((a) => a.studentId === reportCardStudentId)}
+                    reportMeta={reportMeta.find((m) => m.studentId === reportCardStudentId && (!m.term || m.term === (school?.activeTerm || 'Term 1'))) || null}
+                    hubRole={hubRole}
+                    token={token}
+                    onSavedMeta={() => loadAllData(token, hubRole, true)}
                     onClose={() => setReportCardStudentId(null)}
                 />
             )}
@@ -2972,6 +2985,9 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
     const [category, setCategory] = useState(school?.category || 'Basic');
     const [academicYear, setAcademicYear] = useState(school?.academicYear || '2026/2027');
     const [activeTerm, setActiveTerm] = useState(school?.activeTerm || 'Term 1');
+    const [vacationDate, setVacationDate] = useState(school?.vacationDate || '');
+    const [nextTermDate, setNextTermDate] = useState(school?.nextTermDate || '');
+    const [headteacherName, setHeadteacherName] = useState(school?.headteacherName || '');
     const [region, setRegion] = useState(school?.region || 'Greater Accra');
     const [district, setDistrict] = useState(school?.district || getDistrictsForRegion(school?.region || 'Greater Accra')[0] || '');
     const [town, setTown] = useState(school?.town || '');
@@ -2990,6 +3006,9 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
                 category,
                 academicYear,
                 activeTerm,
+                vacationDate,
+                nextTermDate,
+                headteacherName,
                 region,
                 district,
                 town,
@@ -3033,6 +3052,18 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
                         <option value="Term 2">Term 2</option>
                         <option value="Term 3">Term 3</option>
                     </select>
+                </div>
+                <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Vacation Date (Report Card)</label>
+                    <input type="date" value={vacationDate} onChange={(e) => setVacationDate(e.target.value)} className="input" />
+                </div>
+                <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Next Term Begins Date (Report Card)</label>
+                    <input type="date" value={nextTermDate} onChange={(e) => setNextTermDate(e.target.value)} className="input" />
+                </div>
+                <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Headteacher / Principal Name</label>
+                    <input value={headteacherName} onChange={(e) => setHeadteacherName(e.target.value)} placeholder="e.g. Dr. Kwame Mensah" className="input" />
                 </div>
                 <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">School Phone</label>
@@ -4096,17 +4127,230 @@ function ExamHubModule({ school, hubRole, token }: { school?: any; hubRole?: Hub
 }
 
 /* ================================================================== */
-/* Printable Report Card Modal                                        */
+/* Printable Report Card Modal (WAEC Standard Terminal Report)        */
 /* ================================================================== */
-function ReportCardModal({ student, school, grades, attendance, onClose }: any) {
-    const avg = grades.length > 0 ? (grades.reduce((s: number, g: any) => s + (Number(g.total) || 0), 0) / grades.length).toFixed(1) : '0.0';
-    const gpa = grades.length > 0 ? (grades.reduce((s: number, g: any) => s + (Number(g.gpa) || 0), 0) / grades.length).toFixed(2) : '0.00';
+const WAEC_GRADE_SCALE = [
+    { grade: 1, label: 'Grade 1', range: '90–100%', remark: 'Highest' },
+    { grade: 2, label: 'Grade 2', range: '80–89%', remark: 'Higher' },
+    { grade: 3, label: 'Grade 3', range: '70–79%', remark: 'High' },
+    { grade: 4, label: 'Grade 4', range: '60–69%', remark: 'High Average' },
+    { grade: 5, label: 'Grade 5', range: '55–59%', remark: 'Average' },
+    { grade: 6, label: 'Grade 6', range: '50–54%', remark: 'Low Average' },
+    { grade: 7, label: 'Grade 7', range: '40–49%', remark: 'Low' },
+    { grade: 8, label: 'Grade 8', range: '35–39%', remark: 'Lower' },
+    { grade: 9, label: 'Grade 9', range: '0–34%', remark: 'Lowest' },
+];
+
+const REPORT_REQUIRED_SUBJECTS = [
+    'English Language',
+    'Mathematics',
+    'Science',
+    'History',
+    'Computing',
+    'Social Studies',
+    'Career Technology',
+    'Religious & Moral Education (RME)',
+    'French',
+    'Creative Arts',
+    'Ghanaian Language',
+];
+
+function getWaecGradeInfo(score: number) {
+    const s = Math.round(Number(score) || 0);
+    if (s >= 90) return { gradeNum: 1, label: 'Grade 1', remark: 'Highest' };
+    if (s >= 80) return { gradeNum: 2, label: 'Grade 2', remark: 'Higher' };
+    if (s >= 70) return { gradeNum: 3, label: 'Grade 3', remark: 'High' };
+    if (s >= 60) return { gradeNum: 4, label: 'Grade 4', remark: 'High Average' };
+    if (s >= 55) return { gradeNum: 5, label: 'Grade 5', remark: 'Average' };
+    if (s >= 50) return { gradeNum: 6, label: 'Grade 6', remark: 'Low Average' };
+    if (s >= 40) return { gradeNum: 7, label: 'Grade 7', remark: 'Low' };
+    if (s >= 35) return { gradeNum: 8, label: 'Grade 8', remark: 'Lower' };
+    return { gradeNum: 9, label: 'Grade 9', remark: 'Lowest' };
+}
+
+function getPerformanceDescriptor(score: number) {
+    const s = Number(score) || 0;
+    if (s >= 80) return { label: 'Advanced', badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+    if (s >= 60) return { label: 'Proficient', badgeClass: 'bg-indigo-100 text-[#364c83] border-indigo-200' };
+    if (s >= 50) return { label: 'Basic', badgeClass: 'bg-amber-100 text-amber-800 border-amber-200' };
+    return { label: 'Below Basic', badgeClass: 'bg-rose-100 text-rose-800 border-rose-200' };
+}
+
+function normalizeReportSubjectKey(raw: string): string {
+    const s = String(raw || '').trim().toLowerCase();
+    if (s === 'english' || s === 'english language') return 'english language';
+    if (s === 'mathematics' || s === 'maths') return 'mathematics';
+    if (s === 'science' || s === 'integrated science') return 'science';
+    if (s === 'history') return 'history';
+    if (s === 'rme' || s.includes('religious')) return 'religious & moral education (rme)';
+    if (s.includes('creative arts')) return 'creative arts';
+    if (s.includes('ghanaian language')) return 'ghanaian language';
+    return s;
+}
+
+function computeCorePlusTwoStats(studentGrades: any[]) {
+    if (!studentGrades || studentGrades.length === 0) {
+        return { classAverage: 0, aggregateSixBest: null as number | null, usedCount: 0 };
+    }
+    const coreKeys = ['mathematics', 'science', 'english language', 'history'];
+    const byKey = new Map<string, any>();
+    for (const g of studentGrades) {
+        const k = normalizeReportSubjectKey(g.subject);
+        const existing = byKey.get(k);
+        if (!existing || Number(g.total || 0) > Number(existing.total || 0)) {
+            byKey.set(k, g);
+        }
+    }
+
+    const chosen: any[] = [];
+    const chosenKeys = new Set<string>();
+    for (const ck of coreKeys) {
+        const found = byKey.get(ck);
+        if (found) {
+            chosen.push(found);
+            chosenKeys.add(ck);
+        }
+    }
+
+    const electives = Array.from(byKey.entries())
+        .filter(([k]) => !chosenKeys.has(k))
+        .map(([, g]) => g)
+        .sort((a, b) => Number(b.total || 0) - Number(a.total || 0));
+
+    const slotsRemaining = Math.max(0, 6 - chosen.length);
+    for (const el of electives.slice(0, slotsRemaining)) {
+        chosen.push(el);
+    }
+
+    if (chosen.length === 0) {
+        return { classAverage: 0, aggregateSixBest: null, usedCount: 0 };
+    }
+
+    const avg = chosen.reduce((sum, g) => sum + (Number(g.total) || 0), 0) / chosen.length;
+    const agg = chosen.reduce((sum, g) => sum + getWaecGradeInfo(Number(g.total) || 0).gradeNum, 0);
+    return {
+        classAverage: Number(avg.toFixed(1)),
+        aggregateSixBest: chosen.length >= 6 ? agg : agg,
+        usedCount: chosen.length,
+    };
+}
+
+function formatOrdinal(n: number): string {
+    const mod100 = n % 100;
+    if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+    const mod10 = n % 10;
+    if (mod10 === 1) return `${n}st`;
+    if (mod10 === 2) return `${n}nd`;
+    if (mod10 === 3) return `${n}rd`;
+    return `${n}th`;
+}
+
+function ReportCardModal({
+    student,
+    school,
+    grades,
+    allGrades = [],
+    allStudents = [],
+    attendance,
+    reportMeta,
+    hubRole,
+    token,
+    onSavedMeta,
+    onClose,
+}: any) {
     const presentDays = attendance.filter((a: any) => a.status === 'Present' || a.status === 'Late').length;
+    const { classAverage, aggregateSixBest, usedCount } = computeCorePlusTwoStats(grades);
+    const overallPerf = getPerformanceDescriptor(classAverage);
+
+    // Compute class position among peers in the same classSection (or gradeLevel)
+    const classPeers = (allStudents || []).filter((st: any) => {
+        if (student?.classSection && st?.classSection) {
+            return String(st.classSection).trim().toLowerCase() === String(student.classSection).trim().toLowerCase();
+        }
+        return String(st?.gradeLevel ?? '') === String(student?.gradeLevel ?? '');
+    });
+    const peersToRank = classPeers.length > 0 ? classPeers : [student].filter(Boolean);
+    const peerRankings = peersToRank
+        .map((st: any) => {
+            const stGrades = (allGrades || []).filter((g: any) => g.studentId === st.id);
+            const stStats = computeCorePlusTwoStats(stGrades);
+            return { id: st.id, avg: stStats.classAverage, agg: stStats.aggregateSixBest ?? 99 };
+        })
+        .sort((a: any, b: any) => (b.avg !== a.avg ? b.avg - a.avg : a.agg - b.agg));
+    const myRankIdx = peerRankings.findIndex((p: any) => p.id === student?.id);
+    const positionLabel =
+        myRankIdx >= 0 && grades.length > 0
+            ? `${formatOrdinal(myRankIdx + 1)} out of ${peerRankings.length}`
+            : `— (of ${peerRankings.length})`;
+
+    // Build full subject list: all required subjects + any extra graded subjects
+    const gradeByNormKey = new Map<string, any>();
+    for (const g of grades) {
+        gradeByNormKey.set(normalizeReportSubjectKey(g.subject), g);
+    }
+    const displayedRows: { subjectLabel: string; grade: any | null }[] = [];
+    const seenNormKeys = new Set<string>();
+    for (const subName of REPORT_REQUIRED_SUBJECTS) {
+        const nk = normalizeReportSubjectKey(subName);
+        seenNormKeys.add(nk);
+        displayedRows.push({ subjectLabel: subName, grade: gradeByNormKey.get(nk) || null });
+    }
+    for (const g of grades) {
+        const nk = normalizeReportSubjectKey(g.subject);
+        if (!seenNormKeys.has(nk)) {
+            seenNormKeys.add(nk);
+            displayedRows.push({ subjectLabel: g.subject, grade: g });
+        }
+    }
+
+    // Conduct, Interest & Teacher Remarks (editable by Principal / Teacher)
+    const canEditMeta = hubRole === 'principal' || hubRole === 'teacher';
+    const [editingMeta, setEditingMeta] = useState(false);
+    const [conduct, setConduct] = useState(reportMeta?.conduct || 'Satisfactory & Respectful');
+    const [interest, setInterest] = useState(reportMeta?.interest || 'Reading, Problem Solving & Group Work');
+    const [teacherRemarks, setTeacherRemarks] = useState(
+        reportMeta?.teacherRemarks ||
+            (classAverage >= 80
+                ? 'Excellent performance! Keep up the outstanding dedication.'
+                : classAverage >= 60
+                ? 'Very good progress. Consistent study will yield even higher results.'
+                : classAverage >= 50
+                ? 'Fair performance. Encourage more practice across core subjects.'
+                : 'Needs closer supervision and extra practice in core subjects.')
+    );
+    const [savingMeta, setSavingMeta] = useState(false);
+
+    const saveMeta = async (e: FormEvent) => {
+        e.preventDefault();
+        if (!token || !student?.id) return;
+        setSavingMeta(true);
+        try {
+            await api.post('/api/schoolhub/report-meta/save', {
+                token,
+                studentId: student.id,
+                term: school?.activeTerm || 'Term 1',
+                conduct,
+                interest,
+                teacherRemarks,
+            });
+            setEditingMeta(false);
+            if (onSavedMeta) onSavedMeta();
+        } catch {
+            // ignore
+        } finally {
+            setSavingMeta(false);
+        }
+    };
 
     const exportCsv = () => {
         const rows = [
-            ['Subject', 'CA (/40)', 'Exam (/60)', 'Total (%)', 'Grade', 'GPA', 'Remark'],
-            ...grades.map((g: any) => [g.subject, g.caScore, g.examScore, g.total, g.letter, g.gpa, g.comment || g.remark]),
+            ['Subject', 'CA (40)', 'Exam (60)', 'Total (100)', 'WAEC Grade', 'Grade Remark', 'Performance Descriptor', 'Teacher Comment'],
+            ...displayedRows.map(({ subjectLabel, grade }) => {
+                if (!grade) return [subjectLabel, '—', '—', '—', '—', '—', '—', 'Not graded yet'];
+                const wg = getWaecGradeInfo(grade.total);
+                const pd = getPerformanceDescriptor(grade.total);
+                return [subjectLabel, grade.caScore, grade.examScore, grade.total, wg.label, wg.remark, pd.label, grade.comment || ''];
+            }),
         ];
         const csv = '\uFEFF' + rows.map((r) => r.map((c: any) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -4119,49 +4363,220 @@ function ReportCardModal({ student, school, grades, attendance, onClose }: any) 
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl max-h-[90vh] overflow-y-auto space-y-4">
-                <div className="flex items-start justify-between border-b border-slate-200 pb-4">
-                    <div>
-                        <h3 className="text-lg font-extrabold text-[#364c83]">{school?.name || 'School Hub Academy'}</h3>
-                        <p className="text-xs text-slate-500">Official Terminal Report Card · {school?.academicYear || '2026/2027'} · {school?.activeTerm || 'Term 1'}</p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4">
+            <div className="relative w-full max-w-4xl rounded-2xl bg-white p-5 sm:p-7 shadow-2xl max-h-[94vh] overflow-y-auto space-y-4">
+                <button
+                    type="button"
+                    onClick={onClose}
+                    className="absolute right-4 top-4 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 print:hidden"
+                    title="Close Report Card"
+                >
+                    <X size={18} />
+                </button>
+
+                {/* 1 & 2. Centered Top School Details with District & Region */}
+                <div className="text-center border-b-2 border-[#364c83] pb-4 space-y-1">
+                    <h2 className="text-xl sm:text-2xl font-extrabold uppercase tracking-wide text-[#364c83]">
+                        {school?.name || 'School Hub Academy'}
+                    </h2>
+                    <p className="text-xs font-semibold text-slate-700">
+                        {[school?.district, school?.region ? `${school.region} Region` : ''].filter(Boolean).join(' · ') || 'Ghana Education Service'}
+                        {school?.town ? ` · ${school.town}` : ''}
+                    </p>
+                    {school?.motto && (
+                        <p className="text-[11px] italic text-slate-500">&ldquo;{school.motto}&rdquo;</p>
+                    )}
+                    <div className="pt-1.5">
+                        <span className="inline-block rounded-full bg-[#364c83] px-4 py-1 text-[11px] font-bold uppercase tracking-wider text-white">
+                            Official Terminal Report Card · {school?.academicYear || '2026/2027'} · {school?.activeTerm || 'Term 1'}
+                        </span>
                     </div>
-                    <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 print:hidden">
-                        <X size={18} />
-                    </button>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-xl bg-slate-50 p-3 text-xs">
-                    <div><span className="text-slate-500 block">Student</span><strong>{student?.name}</strong></div>
-                    <div><span className="text-slate-500 block">Class</span><strong>{student?.classSection || `Basic ${student?.gradeLevel}`}</strong></div>
-                    <div><span className="text-slate-500 block">Overall Avg / GPA</span><strong className="text-[#364c83]">{avg}% ({gpa} GPA)</strong></div>
-                    <div><span className="text-slate-500 block">Attendance</span><strong>{presentDays}/{attendance.length} days</strong></div>
+                {/* 3 & 4. Student Info, Position Placed, Class Average, Aggregate (6 Best), Vacation & Next Term Dates */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs">
+                    <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Student Name</span>
+                        <strong className="text-sm text-slate-900">{student?.name}</strong>
+                    </div>
+                    <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Class</span>
+                        <strong className="text-slate-900">{student?.classSection || `Basic ${student?.gradeLevel}`}</strong>
+                    </div>
+                    <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Position Placed</span>
+                        <strong className="text-[#364c83]">{positionLabel}</strong>
+                    </div>
+                    <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Student Class Avg (Core + 2 Best)</span>
+                        <strong className="text-[#364c83]">
+                            {classAverage}%{' '}
+                            <span className={`ml-1 inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${overallPerf.badgeClass}`}>
+                                {overallPerf.label}
+                            </span>
+                        </strong>
+                    </div>
+                    <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Aggregate (6 Best)</span>
+                        <strong className="text-emerald-700 text-sm">
+                            {aggregateSixBest !== null ? `Aggregate ${String(aggregateSixBest).padStart(2, '0')} (${usedCount}/6 subj.)` : '—'}
+                        </strong>
+                    </div>
+                    <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Term Dates</span>
+                        <div className="font-semibold text-slate-800 text-[11px]">
+                            Vacation: <strong>{school?.vacationDate || 'TBD'}</strong>
+                            <span className="mx-1 text-slate-400">·</span>
+                            Next Term: <strong>{school?.nextTermDate || 'TBD'}</strong>
+                        </div>
+                    </div>
                 </div>
 
-                <table className="w-full text-left text-xs border border-slate-200">
-                    <thead className="bg-slate-100 text-slate-600">
-                        <tr>
-                            <th className="p-2">Subject</th>
-                            <th className="p-2">CA (40)</th>
-                            <th className="p-2">Exam (60)</th>
-                            <th className="p-2">Total (100)</th>
-                            <th className="p-2">Grade</th>
-                            <th className="p-2">Remark</th>
-                        </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                        {grades.map((g: any) => (
-                            <tr key={g.id}>
-                                <td className="p-2 font-bold">{g.subject}</td>
-                                <td className="p-2">{g.caScore}</td>
-                                <td className="p-2">{g.examScore}</td>
-                                <td className="p-2 font-bold">{g.total}%</td>
-                                <td className="p-2 font-bold text-emerald-700">{g.letter}</td>
-                                <td className="p-2 text-slate-600">{g.comment || g.remark}</td>
+                {/* 5, 6, 8. Subject Scores Table with WAEC Standard Grading & Performance Descriptor */}
+                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                        <thead className="bg-[#364c83] text-white">
+                            <tr>
+                                <th className="p-2.5">Subject</th>
+                                <th className="p-2.5 text-center">CA (40)</th>
+                                <th className="p-2.5 text-center">Exam (60)</th>
+                                <th className="p-2.5 text-center">Total (100)</th>
+                                <th className="p-2.5 text-center">WAEC Grade</th>
+                                <th className="p-2.5">Performance Remark</th>
+                                <th className="p-2.5">Teacher Comment</th>
                             </tr>
-                        ))}
-                    </tbody>
-                </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                            {displayedRows.map(({ subjectLabel, grade }) => {
+                                if (!grade) {
+                                    return (
+                                        <tr key={subjectLabel} className="bg-white text-slate-400">
+                                            <td className="p-2.5 font-semibold text-slate-700">{subjectLabel}</td>
+                                            <td className="p-2.5 text-center">—</td>
+                                            <td className="p-2.5 text-center">—</td>
+                                            <td className="p-2.5 text-center">—</td>
+                                            <td className="p-2.5 text-center">—</td>
+                                            <td className="p-2.5">—</td>
+                                            <td className="p-2.5 text-[11px] italic">Pending score entry</td>
+                                        </tr>
+                                    );
+                                }
+                                const wg = getWaecGradeInfo(grade.total);
+                                const pd = getPerformanceDescriptor(grade.total);
+                                return (
+                                    <tr key={grade.id || subjectLabel} className="bg-white">
+                                        <td className="p-2.5 font-bold text-slate-900">{subjectLabel}</td>
+                                        <td className="p-2.5 text-center">{grade.caScore}</td>
+                                        <td className="p-2.5 text-center">{grade.examScore}</td>
+                                        <td className="p-2.5 text-center font-bold text-slate-900">{grade.total}%</td>
+                                        <td className="p-2.5 text-center font-bold text-[#364c83]">
+                                            {wg.label} <span className="text-[10px] font-normal text-slate-500">({wg.remark})</span>
+                                        </td>
+                                        <td className="p-2.5">
+                                            <span className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${pd.badgeClass}`}>
+                                                {pd.label}
+                                            </span>
+                                        </td>
+                                        <td className="p-2.5 text-slate-600">{grade.comment || '—'}</td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+
+                {/* 6 & 8. WAEC Standard Grading & Performance Descriptive Remarks Legend */}
+                <div className="grid gap-3 sm:grid-cols-2 text-[10px]">
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+                        <div className="font-bold uppercase tracking-wide text-slate-700">WAEC Standard Grading Key</div>
+                        <div className="grid grid-cols-3 gap-x-2 gap-y-1 text-slate-600">
+                            {WAEC_GRADE_SCALE.map((w) => (
+                                <div key={w.grade}>
+                                    <strong>{w.label}:</strong> {w.range} ({w.remark})
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+                        <div className="font-bold uppercase tracking-wide text-slate-700">Performance Descriptive Remarks</div>
+                        <div className="grid grid-cols-2 gap-1.5 text-slate-700">
+                            <div><strong>Advanced:</strong> 80 – 100%</div>
+                            <div><strong>Proficient:</strong> 60 – 79%</div>
+                            <div><strong>Basic:</strong> 50 – 59%</div>
+                            <div><strong>Below Basic:</strong> 0 – 49%</div>
+                        </div>
+                        <div className="pt-1 text-[10px] text-slate-500 border-t border-slate-200">
+                            <strong>Class Average &amp; 6-Best Aggregate:</strong> Calculated from Mathematics, Science, English Language, History + 2 best elective subjects.
+                        </div>
+                    </div>
+                </div>
+
+                {/* 10. Conduct, Interest, Attendance & Teacher Remarks */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs space-y-2">
+                    <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                            Conduct, Interest, Attendance &amp; Teacher Remarks
+                        </span>
+                        {canEditMeta && !editingMeta && (
+                            <button
+                                type="button"
+                                onClick={() => setEditingMeta(true)}
+                                className="rounded-md border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#364c83] hover:bg-indigo-50 print:hidden"
+                            >
+                                Edit Remarks
+                            </button>
+                        )}
+                    </div>
+
+                    {editingMeta ? (
+                        <form onSubmit={saveMeta} className="space-y-2 print:hidden">
+                            <div className="grid gap-2 sm:grid-cols-2">
+                                <div>
+                                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Conduct</label>
+                                    <input value={conduct} onChange={(e) => setConduct(e.target.value)} className="input bg-white text-xs" />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Interest</label>
+                                    <input value={interest} onChange={(e) => setInterest(e.target.value)} className="input bg-white text-xs" />
+                                </div>
+                            </div>
+                            <div>
+                                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Class Teacher Remarks</label>
+                                <input value={teacherRemarks} onChange={(e) => setTeacherRemarks(e.target.value)} className="input bg-white text-xs" />
+                            </div>
+                            <div className="flex gap-2">
+                                <button type="submit" disabled={savingMeta} className="rounded-lg bg-[#364c83] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1f2d57]">
+                                    {savingMeta ? 'Saving...' : 'Save Remarks'}
+                                </button>
+                                <button type="button" onClick={() => setEditingMeta(false)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600">
+                                    Cancel
+                                </button>
+                            </div>
+                        </form>
+                    ) : (
+                        <div className="grid gap-2 sm:grid-cols-2">
+                            <div><strong>Conduct:</strong> {conduct}</div>
+                            <div><strong>Interest:</strong> {interest}</div>
+                            <div><strong>Attendance:</strong> {presentDays} / {attendance.length} days present</div>
+                            <div className="sm:col-span-2"><strong>Class Teacher&apos;s Remarks:</strong> {teacherRemarks}</div>
+                        </div>
+                    )}
+                </div>
+
+                {/* 11. Class Teacher & Headteacher Signature / Stamp */}
+                <div className="grid grid-cols-2 gap-6 pt-4 text-xs text-slate-700">
+                    <div className="border-t border-dashed border-slate-400 pt-2 text-center">
+                        <div className="font-bold text-slate-900">Class Teacher&apos;s Signature / Stamp</div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">Date: ______________________</div>
+                    </div>
+                    <div className="border-t border-dashed border-slate-400 pt-2 text-center">
+                        <div className="font-bold text-slate-900">
+                            Headteacher&apos;s Signature / Official Stamp
+                            {school?.headteacherName ? ` (${school.headteacherName})` : ''}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">Date: ______________________</div>
+                    </div>
+                </div>
 
                 <div className="flex justify-end gap-2 pt-2 print:hidden">
                     <button type="button" onClick={exportCsv} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">
