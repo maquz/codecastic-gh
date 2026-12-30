@@ -44,6 +44,8 @@ import {
     Clock,
     X,
     Edit3,
+    Eye,
+    EyeOff,
 } from 'lucide-react';
 
 const TOKEN_KEY = 'codecastic_examhub_token';
@@ -139,6 +141,8 @@ export default function SchoolHubPortal() {
     const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
     const [loginEmail, setLoginEmail] = useState('');
     const [loginPassword, setLoginPassword] = useState('');
+    const [showLoginPassword, setShowLoginPassword] = useState(false);
+    const [showRegPassword, setShowRegPassword] = useState(false);
     const [regSchoolName, setRegSchoolName] = useState('');
     const [regSchoolCode, setRegSchoolCode] = useState('');
     const [regCategory, setRegCategory] = useState<'Basic' | 'SHS' | 'Combined'>('Basic');
@@ -554,40 +558,69 @@ export default function SchoolHubPortal() {
                                 )}
 
                                 {authMode === 'login' ? (
-                                    <form onSubmit={handleLogin} className="mt-5 space-y-4">
-                                        <div>
-                                            <label className="block text-xs font-semibold text-slate-700 mb-1">
-                                                Email Address or Account ID
-                                            </label>
-                                            <input
-                                                required
-                                                type="text"
-                                                value={loginEmail}
-                                                onChange={(e) => setLoginEmail(e.target.value)}
-                                                placeholder="principal@school.edu.gh, teacher, student, or parent email"
-                                                className="input"
-                                            />
+                                    <>
+                                        <form onSubmit={handleLogin} className="mt-5 space-y-4">
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                    Email Address, Account ID, or Phone
+                                                </label>
+                                                <input
+                                                    required
+                                                    type="text"
+                                                    value={loginEmail}
+                                                    onChange={(e) => setLoginEmail(e.target.value)}
+                                                    placeholder="Email, Student Code (e.g. AMA-001), or Parent Phone"
+                                                    className="input"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+                                                <div className="relative">
+                                                    <input
+                                                        required
+                                                        type={showLoginPassword ? 'text' : 'password'}
+                                                        value={loginPassword}
+                                                        onChange={(e) => setLoginPassword(e.target.value)}
+                                                        placeholder="••••••••"
+                                                        className="input pr-10"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowLoginPassword((v) => !v)}
+                                                        aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                                                        title={showLoginPassword ? 'Hide password' : 'Show password'}
+                                                        className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700"
+                                                    >
+                                                        {showLoginPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <button
+                                                type="submit"
+                                                disabled={authBusy}
+                                                className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#364c83] py-2.5 text-sm font-bold text-white hover:bg-[#1f2d57] disabled:opacity-50"
+                                            >
+                                                {authBusy && <Loader2 size={16} className="animate-spin" />}
+                                                Sign In to School Hub
+                                            </button>
+                                        </form>
+
+                                        <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-[11px] text-slate-600 space-y-1.5">
+                                            <div className="font-bold text-slate-800">How Students &amp; Parents Sign In</div>
+                                            <div>
+                                                <strong className="text-slate-800">Students:</strong> Use your{' '}
+                                                <span className="font-semibold">Student Code</span> (e.g. <code className="font-mono text-[#364c83]">AMA-001</code>) or{' '}
+                                                <span className="font-semibold">Email</span> from your school. Default password:{' '}
+                                                <code className="font-mono text-slate-800">Student2026#</code>
+                                            </div>
+                                            <div>
+                                                <strong className="text-slate-800">Parents / Guardians:</strong> Use the{' '}
+                                                <span className="font-semibold">Email</span> or{' '}
+                                                <span className="font-semibold">Phone Number</span> registered with your ward. Default password:{' '}
+                                                <code className="font-mono text-slate-800">Parent2026#</code>
+                                            </div>
                                         </div>
-                                        <div>
-                                            <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
-                                            <input
-                                                required
-                                                type="password"
-                                                value={loginPassword}
-                                                onChange={(e) => setLoginPassword(e.target.value)}
-                                                placeholder="••••••••"
-                                                className="input"
-                                            />
-                                        </div>
-                                        <button
-                                            type="submit"
-                                            disabled={authBusy}
-                                            className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#364c83] py-2.5 text-sm font-bold text-white hover:bg-[#1f2d57] disabled:opacity-50"
-                                        >
-                                            {authBusy && <Loader2 size={16} className="animate-spin" />}
-                                            Sign In to School Hub
-                                        </button>
-                                    </form>
+                                    </>
                                 ) : (
                                     <form onSubmit={handleRegisterSchool} className="mt-5 space-y-3.5">
                                         <div>
@@ -694,15 +727,26 @@ export default function SchoolHubPortal() {
                                         </div>
                                         <div>
                                             <label className="block text-xs font-semibold text-slate-700 mb-1">Password (min 6 chars)</label>
-                                            <input
-                                                required
-                                                type="password"
-                                                minLength={6}
-                                                value={regAdminPassword}
-                                                onChange={(e) => setRegAdminPassword(e.target.value)}
-                                                placeholder="••••••••"
-                                                className="input"
-                                            />
+                                            <div className="relative">
+                                                <input
+                                                    required
+                                                    type={showRegPassword ? 'text' : 'password'}
+                                                    minLength={6}
+                                                    value={regAdminPassword}
+                                                    onChange={(e) => setRegAdminPassword(e.target.value)}
+                                                    placeholder="••••••••"
+                                                    className="input pr-10"
+                                                />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowRegPassword((v) => !v)}
+                                                    aria-label={showRegPassword ? 'Hide password' : 'Show password'}
+                                                    title={showRegPassword ? 'Hide password' : 'Show password'}
+                                                    className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700"
+                                                >
+                                                    {showRegPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                                </button>
+                                            </div>
                                         </div>
                                         <button
                                             type="submit"

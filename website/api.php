@@ -608,13 +608,23 @@ function authenticateUserByIdentifier($db, $identifier, $password) {
     if ($identLower === '' || (string)$password === '') {
         return null;
     }
+    $identDigits = preg_replace('/\D+/', '', $identLower);
 
     $matched = [];
     foreach ($db['users'] as $u) {
         $uEmail = strtolower(trim((string)($u['email'] ?? '')));
         $uStudentCode = strtolower(trim((string)($u['studentCode'] ?? '')));
         $uTeacherCode = strtolower(trim((string)($u['teacherCode'] ?? '')));
-        if ($uEmail === $identLower || ($uStudentCode !== '' && $uStudentCode === $identLower) || ($uTeacherCode !== '' && $uTeacherCode === $identLower)) {
+        $uParentCode = strtolower(trim((string)($u['parentCode'] ?? '')));
+        $uPhoneDigits = preg_replace('/\D+/', '', (string)($u['phone'] ?? ''));
+        $phoneMatch = strlen($identDigits) >= 9 && $uPhoneDigits !== '' && $uPhoneDigits === $identDigits;
+        if (
+            $uEmail === $identLower
+            || ($uStudentCode !== '' && $uStudentCode === $identLower)
+            || ($uTeacherCode !== '' && $uTeacherCode === $identLower)
+            || ($uParentCode !== '' && $uParentCode === $identLower)
+            || $phoneMatch
+        ) {
             if (verifyUserPassword($password, $u)) {
                 $matched[] = $u;
             }
