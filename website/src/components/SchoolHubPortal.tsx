@@ -852,6 +852,13 @@ export default function SchoolHubPortal() {
                             user={user}
                             school={school}
                             metrics={metrics}
+                            sisData={sisData}
+                            attendanceRecords={attendanceRecords}
+                            grades={grades}
+                            timetable={timetable}
+                            materials={materials}
+                            feesData={feesData}
+                            messages={messages}
                             announcements={dashboard?.recentAnnouncements || announcements.slice(0, 4)}
                             notifications={dashboard?.notifications || []}
                             onMarkNotificationsRead={async () => {
@@ -1010,6 +1017,12 @@ function DashboardModule({
     user,
     school,
     metrics,
+    sisData,
+    attendanceRecords,
+    grades,
+    timetable,
+    materials,
+    feesData,
     announcements,
     notifications,
     onMarkNotificationsRead,
@@ -1017,97 +1030,1018 @@ function DashboardModule({
 }: any) {
     const unreadNotifs = (notifications || []).filter((n: any) => !n.read);
 
+    // Date & Time-of-day Greeting
+    const now = new Date();
+    const formattedDate = now
+        .toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+        .toUpperCase();
+    const hour = now.getHours();
+    const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+    const todayIso = now.toISOString().slice(0, 10);
+
+    const allStudents: any[] = sisData?.students || [];
+    const allTeachers: any[] = sisData?.teachers || [];
+    const allAttendance: any[] = attendanceRecords || [];
+    const allGrades: any[] = grades || [];
+    const allInvoices: any[] = feesData?.invoices || [];
+    const allTimetable: any[] = timetable || [];
+    const allMaterials: any[] = materials || [];
+
+    // Helper: normalize class label for grouping registers
+    const getClassLabel = (s: any) => {
+        if (s?.classSection) return String(s.classSection);
+        const lvl = String(s?.gradeLevel || '').trim();
+        if (!lvl) return 'Unassigned';
+        return lvl.toLowerCase().startsWith('shs') || lvl.toLowerCase().startsWith('basic')
+            ? lvl
+            : `Basic ${lvl}`;
+    };
+
+    // Teacher scoping by assignedLevels / classSections / assignedSubjects
+    const teacherAssignedLevels: string[] = (user?.assignedLevels || []).map((l: any) => String(l).toLowerCase());
+    const teacherAssignedSections: string[] = (user?.classSections || []).map((c: any) => String(c).toLowerCase());
+    const teacherAssignedSubjects: string[] = user?.assignedSubjects || [];
+
+    const isStudentInTeacherScope = (s: any) => {
+        if (teacherAssignedLevels.length === 0 && teacherAssignedSections.length === 0) return true;
+        const lvl = String(s?.gradeLevel || '').toLowerCase();
+        const sec = String(s?.classSection || '').toLowerCase();
+        return (
+            teacherAssignedLevels.some((al) => lvl === al || `basic ${al}` === sec || sec.includes(al)) ||
+            teacherAssignedSections.includes(sec)
+        );
+    };
+
+    const scopedStudents = hubRole === 'teacher' ? allStudents.filter(isStudentInTeacherScope) : allStudents;
+    const scopedStudentIds = new Set(scopedStudents.map((s: any) => String(s.id)));
+
+    const scopedAttendance =
+        hubRole === 'teacher'
+            ? allAttendance.filter((a: any) => scopedStudentIds.has(String(a.studentId)))
+            : allAttendance;
+
+    // Gender breakdown
+    const countGender = (list: any[]) => {
+        let boys = 0;
+        let girls = 0;
+        for (const s of list) {
+            const g = String(s?.gender || '').toLowerCase();
+            if (g === 'male' || g === 'm' || g === 'boy') boys += 1;
+            else if (g === 'female' || g === 'f' || g === 'girl') girls += 1;
+        }
+        return { boys, girls };
+    };
+    const { boys, girls } = countGender(scopedStudents);
+
+    // Group scoped students into classes for Today's Registers
+    const classMap = new Map<string, { name: string; subLabel: string; students: any[]; teacherName: string }>();
+    for (const s of scopedStudents) {
+        const clsName = getClassLabel(s);
+        if (!classMap.has(clsName)) {
+            const matchedTeacher = allTeachers.find((t: any) => {
+                const tSecs = (t.classSections || []).map((x: any) => String(x).toLowerCase());
+                const tLvls = (t.assignedLevels || []).map((x: any) => String(x).toLowerCase());
+                const sLvl = String(s.gradeLevel || '').toLowerCase();
+                return tSecs.includes(clsName.toLowerCase()) || tLvls.includes(sLvl);
+            });
+            const lvl = String(s.gradeLevel || '');
+            const stageTag = lvl.toLowerCase().includes('shs')
+                ? lvl
+                : ['7', '8', '9'].includes(lvl)
+                  ? `JHS ${Number(lvl) - 6}`
+                  : lvl
+                    ? `Basic ${lvl}`
+                    : 'Class';
+            classMap.set(clsName, {
+                name: clsName,
+                subLabel: stageTag,
+                students: [],
+                teacherName: matchedTeacher?.name || (hubRole === 'teacher' ? user.name : 'Unassigned'),
+            });
+        }
+        classMap.get(clsName)!.students.push(s);
+    }
+
+    const todayRecords = scopedAttendance.filter((a: any) => String(a.date || '').slice(0, 10) === todayIso);
+    const todayByStudent = new Map<string, any>();
+    for (const r of todayRecords) {
+        todayByStudent.set(String(r.studentId), r);
+    }
+
+    const registerRows = Array.from(classMap.values()).map((cls) => {
+        let p = 0;
+        let l = 0;
+        let ab = 0;
+        let ex = 0;
+        let markedInClass = 0;
+        for (const st of cls.students) {
+            const rec = todayByStudent.get(String(st.id));
+            if (rec) {
+                markedInClass += 1;
+                const status = String(rec.status || '').toLowerCase();
+                if (status === 'present') p += 1;
+                else if (status === 'late') l += 1;
+                else if (status === 'absent') ab += 1;
+                else if (status === 'excused') ex += 1;
+            }
+        }
+        return {
+            name: cls.name,
+            subLabel: cls.subLabel,
+            learnerCount: cls.students.length,
+            teacherName: cls.teacherName,
+            marked: markedInClass > 0,
+            p,
+            l,
+            a: ab,
+            e: ex,
+        };
+    });
+
+    const totalClassesCount = registerRows.length;
+    const markedClassesCount = registerRows.filter((r) => r.marked).length;
+    const todayPresentOrLate = todayRecords.filter((r: any) =>
+        ['present', 'late'].includes(String(r.status || '').toLowerCase()),
+    ).length;
+    const todayNonExcused = todayRecords.filter(
+        (r: any) => String(r.status || '').toLowerCase() !== 'excused',
+    ).length;
+    const todayRateDisplay =
+        markedClassesCount > 0 && todayNonExcused > 0
+            ? `${Math.round((todayPresentOrLate / todayNonExcused) * 100)}%`
+            : '—';
+
+    // Absent or late today
+    const absentOrLateToday = todayRecords
+        .filter((r: any) => ['absent', 'late'].includes(String(r.status || '').toLowerCase()))
+        .map((r: any) => {
+            const st = scopedStudents.find((s: any) => String(s.id) === String(r.studentId));
+            return {
+                id: r.id || r.studentId,
+                name: r.studentName || st?.name || 'Learner',
+                className: st ? getClassLabel(st) : 'Class',
+                status: String(r.status || 'Absent'),
+            };
+        });
+
+    // 10-day Daily Attendance Series + 5-day average
+    const uniqueDatesDesc = Array.from(
+        new Set(scopedAttendance.map((a: any) => String(a.date || '').slice(0, 10)).filter(Boolean)),
+    )
+        .sort()
+        .reverse();
+
+    const last5Dates = new Set(uniqueDatesDesc.slice(0, 5));
+    const last5Records = scopedAttendance.filter((a: any) => last5Dates.has(String(a.date || '').slice(0, 10)));
+    const last5NonExcused = last5Records.filter(
+        (a: any) => String(a.status || '').toLowerCase() !== 'excused',
+    );
+    const last5PresentOrLate = last5NonExcused.filter((a: any) =>
+        ['present', 'late'].includes(String(a.status || '').toLowerCase()),
+    );
+    const fiveDayAvg =
+        last5NonExcused.length > 0
+            ? `${((last5PresentOrLate.length / last5NonExcused.length) * 100).toFixed(1)}%`
+            : metrics?.attendanceRate != null && scopedAttendance.length > 0
+              ? `${metrics.attendanceRate}%`
+              : '—';
+
+    const last10DatesAsc = uniqueDatesDesc.slice(0, 10).reverse();
+    const dailySeries = last10DatesAsc.map((d) => {
+        const recs = scopedAttendance.filter(
+            (a: any) =>
+                String(a.date || '').slice(0, 10) === d &&
+                String(a.status || '').toLowerCase() !== 'excused',
+        );
+        const present = recs.filter((a: any) =>
+            ['present', 'late'].includes(String(a.status || '').toLowerCase()),
+        ).length;
+        const pct = recs.length > 0 ? Math.round((present / recs.length) * 100) : 0;
+        const dt = new Date(d + 'T00:00:00');
+        const label = isNaN(dt.getTime())
+            ? d
+            : dt.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+        return { date: d, label, pct, count: recs.length };
+    });
+
+    // Fee status breakdown (for Principal & Parent)
+    const relevantInvoices =
+        hubRole === 'parent'
+            ? allInvoices.filter((inv: any) =>
+                  allStudents.some((s: any) => String(s.id) === String(inv.studentId)),
+              )
+            : allInvoices;
+
+    let paidInFullCount = 0;
+    let partPaidCount = 0;
+    let unpaidCount = 0;
+    let calcBilled = 0;
+    let calcCollected = 0;
+    for (const inv of relevantInvoices) {
+        const amt = Number(inv.amount || 0);
+        const paid = Number(inv.paidAmount || 0);
+        calcBilled += amt;
+        calcCollected += paid;
+        const st = String(inv.status || '').toLowerCase();
+        if (st === 'paid' || (amt > 0 && paid >= amt)) paidInFullCount += 1;
+        else if (st === 'partial' || paid > 0) partPaidCount += 1;
+        else unpaidCount += 1;
+    }
+    const invoiceDenominator = Math.max(
+        relevantInvoices.length,
+        hubRole === 'principal' ? allStudents.length : relevantInvoices.length,
+        1,
+    );
+    const totalBilled = hubRole === 'principal' ? (metrics?.totalBilled ?? calcBilled) : calcBilled;
+    const totalCollected = hubRole === 'principal' ? (metrics?.totalCollected ?? calcCollected) : calcCollected;
+    const feePct = totalBilled > 0 ? Math.round((totalCollected / totalBilled) * 100) : metrics?.feeProgress ?? 0;
+    const outstandingTotal = Math.max(0, totalBilled - totalCollected);
+
+    // Teacher Subject Performance Summary
+    const teacherGrades =
+        teacherAssignedSubjects.length > 0
+            ? allGrades.filter((g: any) =>
+                  teacherAssignedSubjects.some(
+                      (sub) => sub.toLowerCase() === String(g.subject || '').toLowerCase(),
+                  ),
+              )
+            : allGrades;
+
+    const subjectPerfMap = new Map<string, { subject: string; total: number; count: number }>();
+    for (const g of hubRole === 'teacher' ? teacherGrades : allGrades) {
+        const sub = String(g.subject || 'Subject');
+        const score = Number(g.total ?? Number(g.caScore || 0) + Number(g.examScore || 0));
+        if (!subjectPerfMap.has(sub)) subjectPerfMap.set(sub, { subject: sub, total: 0, count: 0 });
+        const entry = subjectPerfMap.get(sub)!;
+        entry.total += score;
+        entry.count += 1;
+    }
+    const subjectPerfList = Array.from(subjectPerfMap.values())
+        .map((x) => ({ subject: x.subject, avg: Math.round(x.total / Math.max(1, x.count)), count: x.count }))
+        .sort((a, b) => b.avg - a.avg)
+        .slice(0, 6);
+
+    // Parent ward aggregates
+    const wards: any[] = metrics?.children || [];
+    const avgWardAtt =
+        wards.length > 0
+            ? Math.round(wards.reduce((acc, w) => acc + Number(w.attendanceRate || 0), 0) / wards.length)
+            : 100;
+    const avgWardScore =
+        wards.length > 0
+            ? Math.round(wards.reduce((acc, w) => acc + Number(w.avgScore || 0), 0) / wards.length)
+            : 0;
+    const avgWardGpa =
+        wards.length > 0
+            ? (wards.reduce((acc, w) => acc + Number(w.gpa || 0), 0) / wards.length).toFixed(2)
+            : '0.00';
+    const totalWardBalance = wards.reduce((acc, w) => acc + Number(w.feeBalance || 0), 0);
+
     return (
         <div className="space-y-5">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs flex flex-wrap items-center justify-between gap-4">
+            {/* Executive Greeting Header */}
+            <div className="flex flex-wrap items-end justify-between gap-4 pt-1">
                 <div>
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#364c83]">
-                        {ROLE_LABELS[hubRole as HubRole]} Dashboard
-                    </span>
-                    <h1 className="mt-0.5 text-xl font-extrabold text-slate-900">Welcome back, {user.name}</h1>
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        {formattedDate}
+                    </p>
+                    <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-slate-900">
+                        {greeting}, {user.name}
+                    </h1>
                     <p className="text-xs text-slate-500 mt-0.5">
-                        {school?.name || user.schoolName || 'School Hub'} · {school?.academicYear || '2026/2027'} ({school?.activeTerm || 'Term 1'})
+                        {school?.name || user.schoolName || 'School Hub'} · {school?.academicYear || '2026/2027'} ·{' '}
+                        {school?.activeTerm || 'Term 1'} · {ROLE_LABELS[hubRole as HubRole]}
                     </p>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                    <button
-                        type="button"
-                        onClick={() => onNavigateModule('examhub')}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#364c83] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#1f2d57]"
-                    >
-                        <GraduationCap size={14} />
-                        {hubRole === 'parent' ? "View Wards' ExamHub Performance" : 'Open ExamHub'}
-                    </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                    {hubRole === 'principal' && (
+                        <>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('attendance')}
+                                className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-2xs hover:bg-slate-800"
+                            >
+                                <Calendar size={14} />
+                                Take attendance
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('sis')}
+                                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50"
+                            >
+                                <Users size={14} />
+                                Admit learner
+                            </button>
+                        </>
+                    )}
+                    {hubRole === 'teacher' && (
+                        <>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('attendance')}
+                                className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-2xs hover:bg-slate-800"
+                            >
+                                <Calendar size={14} />
+                                Take attendance
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('academics')}
+                                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50"
+                            >
+                                <BookOpen size={14} />
+                                Enter scores
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('lessons')}
+                                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50"
+                            >
+                                <FileText size={14} />
+                                Lesson Hub
+                            </button>
+                        </>
+                    )}
+                    {hubRole === 'parent' && (
+                        <>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('examhub')}
+                                className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-2xs hover:bg-slate-800"
+                            >
+                                <GraduationCap size={14} />
+                                Ward ExamHub
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('communication')}
+                                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50"
+                            >
+                                <MessageSquare size={14} />
+                                Message Teacher
+                            </button>
+                        </>
+                    )}
+                    {hubRole === 'student' && (
+                        <>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('examhub')}
+                                className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-2xs hover:bg-slate-800"
+                            >
+                                <GraduationCap size={14} />
+                                Open ExamHub
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('academics')}
+                                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50"
+                            >
+                                <BookOpen size={14} />
+                                My Grades & Timetable
+                            </button>
+                        </>
+                    )}
                 </div>
             </div>
 
-            {/* Role-Specific Metric Cards */}
+            {/* Top 4 Executive KPI Cards */}
             {hubRole === 'principal' && (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    <StatCard label="Total Students" value={metrics.totalStudents ?? 0} sub={`${metrics.totalParents ?? 0} linked parents`} />
-                    <StatCard label="Teaching Staff" value={metrics.totalTeachers ?? 0} sub="Active teachers" />
-                    <StatCard label="Daily Attendance" value={`${metrics.attendanceRate ?? 100}%`} sub={`${metrics.todayMarkedCount ?? 0} marked today`} accent="emerald" />
-                    <StatCard
-                        label="Fee Collection"
-                        value={`${metrics.feeProgress ?? 0}%`}
-                        sub={`${fmtMoney(metrics.totalCollected || 0)} / ${fmtMoney(metrics.totalBilled || 0)}`}
-                        accent="indigo"
+                    <ExecKpiCard
+                        label="Enrolled learners"
+                        value={metrics.totalStudents ?? allStudents.length}
+                        sub={
+                            boys + girls > 0
+                                ? `${boys} boys · ${girls} girls`
+                                : `${metrics.totalTeachers ?? allTeachers.length} staff · ${metrics.totalParents ?? 0} parents`
+                        }
+                    />
+                    <ExecKpiCard
+                        label="Attendance today"
+                        value={todayRateDisplay}
+                        sub={`${markedClassesCount} of ${totalClassesCount} registers taken`}
+                        progress={
+                            totalClassesCount > 0 ? Math.round((markedClassesCount / totalClassesCount) * 100) : 0
+                        }
+                    />
+                    <ExecKpiCard
+                        label="5-day average"
+                        value={fiveDayAvg}
+                        sub="Present or late, excused excluded"
+                    />
+                    <ExecKpiCard
+                        label="Term fees collected"
+                        value={`${feePct}%`}
+                        sub={`${fmtMoney(totalCollected)} of ${fmtMoney(totalBilled)}`}
+                        progress={feePct}
                     />
                 </div>
             )}
 
             {hubRole === 'teacher' && (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    <StatCard label="Students in School" value={metrics.studentCount ?? 0} sub="Roster access" />
-                    <StatCard label="Today's Attendance" value={`${metrics.attendanceRate ?? 100}%`} sub={`${metrics.todayMarkedCount ?? 0} entries today`} accent="emerald" />
-                    <StatCard label="Study Materials" value={metrics.materialsShared ?? 0} sub={`${metrics.classesScheduled ?? 0} scheduled periods`} />
-                    <StatCard label="Unread Messages" value={metrics.unreadMessages ?? 0} sub="From parents & admin" accent="amber" />
+                    <ExecKpiCard
+                        label="Students in my classes"
+                        value={scopedStudents.length}
+                        sub={
+                            boys + girls > 0
+                                ? `${boys} boys · ${girls} girls`
+                                : `${totalClassesCount} class section(s) in scope`
+                        }
+                    />
+                    <ExecKpiCard
+                        label="Attendance today"
+                        value={todayRateDisplay}
+                        sub={`${markedClassesCount} of ${totalClassesCount} registers taken`}
+                        progress={
+                            totalClassesCount > 0 ? Math.round((markedClassesCount / totalClassesCount) * 100) : 0
+                        }
+                    />
+                    <ExecKpiCard
+                        label="5-day average"
+                        value={fiveDayAvg}
+                        sub="Present or late in your classes"
+                    />
+                    <ExecKpiCard
+                        label="My subjects & grades"
+                        value={teacherAssignedSubjects.length || subjectPerfList.length || 0}
+                        sub={`${teacherGrades.length} score entries · ${allMaterials.length} resources`}
+                    />
+                </div>
+            )}
+
+            {hubRole === 'parent' && (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <ExecKpiCard
+                        label="Linked wards"
+                        value={wards.length}
+                        sub={wards.map((w) => w.classSection || `Basic ${w.gradeLevel}`).join(', ') || 'No wards linked'}
+                    />
+                    <ExecKpiCard
+                        label="Ward attendance"
+                        value={`${avgWardAtt}%`}
+                        sub={`${allAttendance.length} recorded attendance entries`}
+                        progress={avgWardAtt}
+                    />
+                    <ExecKpiCard
+                        label="Academic average"
+                        value={`${avgWardScore}%`}
+                        sub={`Term GPA: ${avgWardGpa}`}
+                    />
+                    <ExecKpiCard
+                        label="Term fee balance"
+                        value={fmtMoney(totalWardBalance)}
+                        sub={totalWardBalance === 0 ? 'All ward fees settled' : `${feePct}% settled this term`}
+                        progress={feePct}
+                    />
                 </div>
             )}
 
             {hubRole === 'student' && (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    <StatCard label="My Attendance Rate" value={`${metrics.attendanceRate ?? 100}%`} sub={`${metrics.attendanceDays ?? 0} recorded days`} accent="emerald" />
-                    <StatCard label="Term GPA / Avg" value={`${metrics.gpa ?? '0.00'} GPA`} sub={`${metrics.avgScore ?? 0}% average (${metrics.subjectsGraded ?? 0} subjects)`} accent="indigo" />
-                    <StatCard label="Assignments" value={metrics.assignmentsCount ?? 0} sub={`${metrics.materialsCount ?? 0} study resources`} />
-                    <StatCard label="Timetable Periods" value={metrics.scheduleCount ?? 0} sub="Weekly schedule" />
+                    <ExecKpiCard
+                        label="My attendance rate"
+                        value={`${metrics.attendanceRate ?? 100}%`}
+                        sub={`${metrics.attendanceDays ?? allAttendance.length} recorded days`}
+                        progress={metrics.attendanceRate ?? 100}
+                    />
+                    <ExecKpiCard
+                        label="Term average / GPA"
+                        value={`${metrics.avgScore ?? 0}%`}
+                        sub={`${metrics.gpa ?? '0.00'} GPA (${metrics.subjectsGraded ?? allGrades.length} subjects)`}
+                    />
+                    <ExecKpiCard
+                        label="Learning resources"
+                        value={metrics.materialsCount ?? allMaterials.length}
+                        sub={`${metrics.assignmentsCount ?? 0} assignments posted`}
+                    />
+                    <ExecKpiCard
+                        label="Weekly timetable"
+                        value={`${metrics.scheduleCount ?? allTimetable.length} periods`}
+                        sub="Scheduled classes this week"
+                    />
                 </div>
             )}
 
-            {hubRole === 'parent' && (
-                <div className="space-y-4">
-                    <div className="grid gap-4 sm:grid-cols-2">
-                        {(metrics.children || []).map((c: any) => (
-                            <div key={c.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-                                <div className="flex items-center justify-between">
-                                    <div>
-                                        <h3 className="text-sm font-bold text-slate-900">{c.name}</h3>
-                                        <p className="text-xs text-slate-500">
-                                            {c.classSection || `Basic ${c.gradeLevel}`} · {c.studentCode}
-                                        </p>
+            {/* Middle Analytics Row */}
+            {(hubRole === 'principal' || hubRole === 'teacher') && (
+                <div className="grid gap-4 lg:grid-cols-12">
+                    {/* 10-Day Attendance Bar Chart */}
+                    <div className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                        <div className="flex items-start justify-between gap-2 mb-4">
+                            <div>
+                                <h2 className="text-sm font-bold text-slate-900">Daily attendance rate</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                    {hubRole === 'principal'
+                                        ? 'Last 10 school days, all classes in your scope'
+                                        : 'Last 10 school days, classes in your scope'}
+                                </p>
+                            </div>
+                        </div>
+
+                        {dailySeries.length === 0 ? (
+                            <div className="h-52 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50 text-center px-4">
+                                <ClipboardCheck size={24} className="text-slate-300 mb-2" />
+                                <p className="text-xs font-semibold text-slate-600">No attendance history yet</p>
+                                <p className="text-[11px] text-slate-400 mt-0.5">
+                                    Daily attendance percentages for the last 10 school days will appear here once registers are taken.
+                                </p>
+                            </div>
+                        ) : (
+                            <div className="relative pt-2">
+                                <div className="flex">
+                                    {/* Y-axis labels */}
+                                    <div className="flex flex-col justify-between h-48 pr-3 text-[11px] text-slate-400 font-medium select-none">
+                                        <span>100%</span>
+                                        <span>75%</span>
+                                        <span>50%</span>
+                                        <span>25%</span>
+                                        <span>0%</span>
                                     </div>
-                                    <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-bold text-[#364c83]">
-                                        {c.gpa} GPA
-                                    </span>
-                                </div>
-                                <div className="mt-4 grid grid-cols-3 gap-2 text-center">
-                                    <div className="rounded-xl bg-emerald-50 p-2.5">
-                                        <div className="text-sm font-extrabold text-emerald-800">{c.attendanceRate}%</div>
-                                        <div className="text-[10px] font-semibold text-emerald-700">Attendance</div>
-                                    </div>
-                                    <div className="rounded-xl bg-sky-50 p-2.5">
-                                        <div className="text-sm font-extrabold text-sky-800">{c.avgScore}%</div>
-                                        <div className="text-[10px] font-semibold text-sky-700">Average</div>
-                                    </div>
-                                    <div className="rounded-xl bg-amber-50 p-2.5">
-                                        <div className="text-xs font-extrabold text-amber-800">{c.feeStatus}</div>
-                                        <div className="text-[10px] font-semibold text-amber-700">
-                                            Bal: {fmtMoney(c.feeBalance)}
+                                    {/* Chart area */}
+                                    <div className="flex-1 relative h-48 border-b border-slate-200">
+                                        {/* Horizontal gridlines */}
+                                        {[0, 25, 50, 75].map((line) => (
+                                            <div
+                                                key={line}
+                                                className="absolute inset-x-0 border-t border-slate-100"
+                                                style={{ top: `${line}%` }}
+                                            />
+                                        ))}
+                                        {/* Bars */}
+                                        <div className="relative z-10 h-full flex items-end justify-around gap-2 px-2">
+                                            {dailySeries.map((pt) => (
+                                                <div
+                                                    key={pt.date}
+                                                    className="group relative flex-1 max-w-[44px] h-full flex flex-col justify-end items-center"
+                                                >
+                                                    <div className="opacity-0 group-hover:opacity-100 transition-opacity absolute -top-6 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white whitespace-nowrap pointer-events-none">
+                                                        {pt.pct}% ({pt.count})
+                                                    </div>
+                                                    <div
+                                                        className="w-full rounded-t-md bg-emerald-700 hover:bg-emerald-600 transition-all"
+                                                        style={{ height: `${Math.max(4, pt.pct)}%` }}
+                                                    />
+                                                </div>
+                                            ))}
                                         </div>
                                     </div>
                                 </div>
+                                {/* X-axis labels */}
+                                <div className="flex pl-9 mt-2 justify-around gap-2 px-2">
+                                    {dailySeries.map((pt) => (
+                                        <div
+                                            key={pt.date}
+                                            className="flex-1 max-w-[44px] text-center text-[11px] text-slate-500 truncate"
+                                        >
+                                            {pt.label}
+                                        </div>
+                                    ))}
+                                </div>
                             </div>
-                        ))}
+                        )}
+                    </div>
+
+                    {/* Right Card: Fee Status (Principal) or Subject Overview (Teacher) */}
+                    {hubRole === 'principal' ? (
+                        <div className="lg:col-span-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs flex flex-col justify-between">
+                            <div>
+                                <div className="flex items-start justify-between gap-2">
+                                    <div>
+                                        <h2 className="text-sm font-bold text-slate-900">Fee status</h2>
+                                        <p className="text-xs text-slate-500 mt-0.5">
+                                            Current term invoices by payment state
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => onNavigateModule('finance')}
+                                        className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
+                                    >
+                                        {school?.activeTerm || 'Term 1'}
+                                    </button>
+                                </div>
+
+                                <div className="mt-5 space-y-3.5">
+                                    <div className="flex items-center justify-between">
+                                        <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                                            Paid in full
+                                        </span>
+                                        <span className="text-sm font-bold text-slate-900">
+                                            {paidInFullCount}{' '}
+                                            <span className="text-xs font-normal text-slate-400">
+                                                / {relevantInvoices.length > 0 ? relevantInvoices.length : invoiceDenominator}
+                                            </span>
+                                        </span>
+                                    </div>
+                                    <div className="flex items-center justify-between">
+                                        <span className="rounded-md bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
+                                            Part payment
+                                        </span>
+                                        <span className="text-sm font-bold text-slate-900">
+                                            {partPaidCount}{' '}
+                                            <span className="text-xs font-normal text-slate-400">
+                                                / {relevantInvoices.length > 0 ? relevantInvoices.length : invoiceDenominator}
+                                            </span>
+                                        </span>
+                                    </div>
+                                    <div className="flex items-center justify-between">
+                                        <span className="rounded-md bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700">
+                                            Nothing paid
+                                        </span>
+                                        <span className="text-sm font-bold text-slate-900">
+                                            {unpaidCount}{' '}
+                                            <span className="text-xs font-normal text-slate-400">
+                                                / {relevantInvoices.length > 0 ? relevantInvoices.length : invoiceDenominator}
+                                            </span>
+                                        </span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between">
+                                <span className="text-xs text-slate-500">
+                                    Outstanding:{' '}
+                                    <strong className="text-slate-900">{fmtMoney(outstandingTotal)}</strong>
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => onNavigateModule('finance')}
+                                    className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                                >
+                                    Open fees →
+                                </button>
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="lg:col-span-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs flex flex-col justify-between">
+                            <div>
+                                <div className="flex items-start justify-between gap-2">
+                                    <div>
+                                        <h2 className="text-sm font-bold text-slate-900">Subject performance</h2>
+                                        <p className="text-xs text-slate-500 mt-0.5">
+                                            Average scores in your assigned subjects
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => onNavigateModule('academics')}
+                                        className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                                    >
+                                        Gradebook →
+                                    </button>
+                                </div>
+                                {subjectPerfList.length === 0 ? (
+                                    <p className="mt-6 text-xs text-slate-400">
+                                        No continuous assessment or exam scores recorded yet.
+                                    </p>
+                                ) : (
+                                    <div className="mt-4 space-y-3">
+                                        {subjectPerfList.map((sp) => (
+                                            <div key={sp.subject}>
+                                                <div className="flex items-center justify-between text-xs mb-1">
+                                                    <span className="font-semibold text-slate-800 truncate pr-2">
+                                                        {sp.subject}
+                                                    </span>
+                                                    <span className="font-bold text-slate-900">{sp.avg}%</span>
+                                                </div>
+                                                <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                                                    <div
+                                                        className="h-full rounded-full bg-emerald-600"
+                                                        style={{ width: `${Math.min(100, sp.avg)}%` }}
+                                                    />
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                            <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                                <span>
+                                    Assigned: <strong className="text-slate-900">{teacherAssignedSubjects.length || subjectPerfList.length} subjects</strong>
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => onNavigateModule('lessons')}
+                                    className="font-semibold text-slate-600 hover:text-slate-900"
+                                >
+                                    Lesson Hub →
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* Bottom Operational Row for Principal & Teacher */}
+            {(hubRole === 'principal' || hubRole === 'teacher') && (
+                <div className="grid gap-4 lg:grid-cols-12">
+                    {/* Today's Registers */}
+                    <div className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                        <div className="flex items-center justify-between mb-4">
+                            <div>
+                                <h2 className="text-sm font-bold text-slate-900">Today&apos;s registers</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                    {markedClassesCount} of {totalClassesCount} classes marked
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('attendance')}
+                                className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                            >
+                                Open attendance →
+                            </button>
+                        </div>
+
+                        {registerRows.length === 0 ? (
+                            <p className="text-xs text-slate-400 py-6 text-center">
+                                No classes or learners enrolled yet.
+                            </p>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left border-collapse">
+                                    <thead>
+                                        <tr className="border-b border-slate-100 text-[11px] font-semibold text-slate-400">
+                                            <th className="pb-2.5 pr-3">Class</th>
+                                            <th className="pb-2.5 pr-3">Class teacher</th>
+                                            <th className="pb-2.5 pr-3">Register</th>
+                                            <th className="pb-2.5 text-right">P / L / A / E</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100 text-xs">
+                                        {registerRows.map((row) => (
+                                            <tr key={row.name} className="hover:bg-slate-50/70">
+                                                <td className="py-3 pr-3">
+                                                    <div className="font-bold text-slate-900">{row.name}</div>
+                                                    <div className="text-[11px] text-slate-400">
+                                                        {row.subLabel} · {row.learnerCount} learners
+                                                    </div>
+                                                </td>
+                                                <td className="py-3 pr-3 text-slate-600">{row.teacherName}</td>
+                                                <td className="py-3 pr-3">
+                                                    {row.marked ? (
+                                                        <span className="inline-flex rounded-md bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                                            Marked
+                                                        </span>
+                                                    ) : (
+                                                        <span className="inline-flex rounded-md bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700">
+                                                            Pending
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className="py-3 text-right font-medium text-slate-600">
+                                                    {row.marked ? `${row.p} / ${row.l} / ${row.a} / ${row.e}` : '—'}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Absent or Late Today */}
+                    <div className="lg:col-span-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs flex flex-col">
+                        <div>
+                            <h2 className="text-sm font-bold text-slate-900">Absent or late today</h2>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                                Parents with portal accounts are alerted automatically
+                            </p>
+                        </div>
+
+                        {absentOrLateToday.length === 0 ? (
+                            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-3">
+                                <p className="text-xs font-bold text-slate-800">Nobody flagged yet</p>
+                                <p className="text-xs text-slate-400 mt-1 max-w-[230px]">
+                                    Learners marked absent or late on today&apos;s registers will appear here.
+                                </p>
+                            </div>
+                        ) : (
+                            <div className="mt-4 space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                                {absentOrLateToday.map((item) => (
+                                    <div
+                                        key={item.id}
+                                        className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2.5 text-xs"
+                                    >
+                                        <div>
+                                            <div className="font-bold text-slate-900">{item.name}</div>
+                                            <div className="text-[11px] text-slate-500">{item.className}</div>
+                                        </div>
+                                        <span
+                                            className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                                item.status.toLowerCase() === 'absent'
+                                                    ? 'bg-rose-50 text-rose-700'
+                                                    : 'bg-amber-50 text-amber-700'
+                                            }`}
+                                        >
+                                            {item.status}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {/* Parent Tailored Analytics & Ward Cards */}
+            {hubRole === 'parent' && (
+                <div className="grid gap-4 lg:grid-cols-12">
+                    <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                        <div className="flex items-center justify-between mb-4">
+                            <div>
+                                <h2 className="text-sm font-bold text-slate-900">Ward academic & attendance overview</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                    Performance snapshot for each linked ward
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('academics')}
+                                className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                            >
+                                Report cards →
+                            </button>
+                        </div>
+                        {wards.length === 0 ? (
+                            <p className="text-xs text-slate-400 py-6 text-center">
+                                No wards linked to your parent account yet.
+                            </p>
+                        ) : (
+                            <div className="space-y-3">
+                                {wards.map((c: any) => (
+                                    <div
+                                        key={c.id}
+                                        className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-wrap items-center justify-between gap-3"
+                                    >
+                                        <div>
+                                            <div className="text-sm font-bold text-slate-900">{c.name}</div>
+                                            <div className="text-xs text-slate-500">
+                                                {c.classSection || `Basic ${c.gradeLevel}`} · {c.studentCode}
+                                            </div>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                                            <span className="rounded-md bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
+                                                Att: {c.attendanceRate}%
+                                            </span>
+                                            <span className="rounded-md bg-indigo-50 px-2.5 py-1 font-semibold text-[#364c83]">
+                                                Avg: {c.avgScore}% ({c.gpa} GPA)
+                                            </span>
+                                            <span className="rounded-md bg-amber-50 px-2.5 py-1 font-semibold text-amber-700">
+                                                Bal: {fmtMoney(c.feeBalance)}
+                                            </span>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs flex flex-col justify-between">
+                        <div>
+                            <div className="flex items-center justify-between mb-4">
+                                <div>
+                                    <h2 className="text-sm font-bold text-slate-900">Fee status</h2>
+                                    <p className="text-xs text-slate-500 mt-0.5">
+                                        Current term invoices for your wards
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => onNavigateModule('finance')}
+                                    className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                                >
+                                    View receipts →
+                                </button>
+                            </div>
+                            <div className="space-y-3">
+                                <div className="flex items-center justify-between text-xs">
+                                    <span className="rounded-md bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
+                                        Paid in full
+                                    </span>
+                                    <span className="font-bold text-slate-900">{paidInFullCount}</span>
+                                </div>
+                                <div className="flex items-center justify-between text-xs">
+                                    <span className="rounded-md bg-amber-50 px-2.5 py-1 font-semibold text-amber-700">
+                                        Part payment
+                                    </span>
+                                    <span className="font-bold text-slate-900">{partPaidCount}</span>
+                                </div>
+                                <div className="flex items-center justify-between text-xs">
+                                    <span className="rounded-md bg-rose-50 px-2.5 py-1 font-semibold text-rose-700">
+                                        Nothing paid
+                                    </span>
+                                    <span className="font-bold text-slate-900">{unpaidCount}</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs">
+                            <span className="text-slate-500">
+                                Outstanding: <strong className="text-slate-900">{fmtMoney(totalWardBalance)}</strong>
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('examhub')}
+                                className="font-semibold text-[#364c83] hover:underline"
+                            >
+                                Ward ExamHub stats →
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Student Tailored Subject & Attendance Overview */}
+            {hubRole === 'student' && (
+                <div className="grid gap-4 lg:grid-cols-12">
+                    <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                        <div className="flex items-center justify-between mb-4">
+                            <div>
+                                <h2 className="text-sm font-bold text-slate-900">My subject performance</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                    Continuous assessment & exam averages this term
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('academics')}
+                                className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                            >
+                                Full report card →
+                            </button>
+                        </div>
+                        {subjectPerfList.length === 0 ? (
+                            <p className="text-xs text-slate-400 py-6 text-center">
+                                No subject grades recorded for this term yet.
+                            </p>
+                        ) : (
+                            <div className="space-y-3">
+                                {subjectPerfList.map((sp) => (
+                                    <div key={sp.subject}>
+                                        <div className="flex items-center justify-between text-xs mb-1">
+                                            <span className="font-semibold text-slate-800">{sp.subject}</span>
+                                            <span className="font-bold text-slate-900">{sp.avg}%</span>
+                                        </div>
+                                        <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                                            <div
+                                                className="h-full rounded-full bg-emerald-600"
+                                                style={{ width: `${Math.min(100, sp.avg)}%` }}
+                                            />
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                        <div className="flex items-center justify-between mb-4">
+                            <div>
+                                <h2 className="text-sm font-bold text-slate-900">Recent attendance</h2>
+                                <p className="text-xs text-slate-500 mt-0.5">Your latest daily register entries</p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => onNavigateModule('attendance')}
+                                className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                            >
+                                View all →
+                            </button>
+                        </div>
+                        {allAttendance.length === 0 ? (
+                            <p className="text-xs text-slate-400 py-6 text-center">
+                                No attendance entries recorded yet.
+                            </p>
+                        ) : (
+                            <div className="space-y-2">
+                                {allAttendance.slice(0, 6).map((rec: any, idx: number) => {
+                                    const st = String(rec.status || 'Present');
+                                    const badgeCls =
+                                        st.toLowerCase() === 'present'
+                                            ? 'bg-emerald-50 text-emerald-700'
+                                            : st.toLowerCase() === 'late'
+                                              ? 'bg-amber-50 text-amber-700'
+                                              : st.toLowerCase() === 'absent'
+                                                ? 'bg-rose-50 text-rose-700'
+                                                : 'bg-sky-50 text-sky-700';
+                                    return (
+                                        <div
+                                            key={rec.id || idx}
+                                            className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs"
+                                        >
+                                            <span className="font-medium text-slate-700">
+                                                {fmtDate(rec.date)}
+                                            </span>
+                                            <span className={`rounded-md px-2.5 py-0.5 text-[11px] font-semibold ${badgeCls}`}>
+                                                {st}
+                                            </span>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
                     </div>
                 </div>
             )}
@@ -1144,7 +2078,7 @@ function DashboardModule({
                     <button
                         type="button"
                         onClick={() => onNavigateModule('communication')}
-                        className="text-xs font-semibold text-[#364c83] hover:underline"
+                        className="text-xs font-semibold text-slate-600 hover:text-slate-900"
                     >
                         Open Notice Board →
                     </button>
@@ -1152,7 +2086,7 @@ function DashboardModule({
                 {announcements.length === 0 ? (
                     <p className="text-xs text-slate-400">No announcements posted yet.</p>
                 ) : (
-                    <div className="space-y-2.5">
+                    <div className="grid gap-2.5 sm:grid-cols-2">
                         {announcements.map((a: any) => (
                             <div key={a.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
                                 <div className="flex items-center justify-between gap-2">
@@ -1170,6 +2104,36 @@ function DashboardModule({
                     </div>
                 )}
             </div>
+        </div>
+    );
+}
+
+function ExecKpiCard({
+    label,
+    value,
+    sub,
+    progress,
+}: {
+    label: string;
+    value: string | number;
+    sub: string;
+    progress?: number;
+}) {
+    return (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs flex flex-col justify-between">
+            <div>
+                <div className="text-xs font-medium text-slate-500">{label}</div>
+                <div className="mt-2 text-3xl font-extrabold tracking-tight text-slate-900">{value}</div>
+                <div className="mt-1.5 text-xs text-slate-500">{sub}</div>
+            </div>
+            {progress !== undefined && (
+                <div className="mt-3 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                        className="h-full rounded-full bg-emerald-700 transition-all"
+                        style={{ width: `${Math.max(0, Math.min(100, progress))}%` }}
+                    />
+                </div>
+            )}
         </div>
     );
 }
