@@ -141,6 +141,8 @@ export default function SchoolHubPortal() {
     const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
     const [loginEmail, setLoginEmail] = useState('');
     const [loginPassword, setLoginPassword] = useState('');
+    const [loginMethod, setLoginMethod] = useState<'credentials' | 'parent_phone'>('credentials');
+    const [parentPhoneLogin, setParentPhoneLogin] = useState('');
     const [showLoginPassword, setShowLoginPassword] = useState(false);
     const [showRegPassword, setShowRegPassword] = useState(false);
     const [regSchoolName, setRegSchoolName] = useState('');
@@ -337,16 +339,20 @@ export default function SchoolHubPortal() {
         setAuthErr('');
         setAuthBusy(true);
         try {
-            const res = await api.post('/api/auth/login', {
-                email: (overrideEmail ?? loginEmail).trim(),
-                password: overridePassword ?? loginPassword,
-            });
+            const payload =
+                !overrideEmail && loginMethod === 'parent_phone'
+                    ? { parentPhone: parentPhoneLogin.trim() }
+                    : {
+                          email: (overrideEmail ?? loginEmail).trim(),
+                          password: overridePassword ?? loginPassword,
+                      };
+            const res = await api.post('/api/auth/login', payload);
             localStorage.setItem(TOKEN_KEY, res.data.token);
             setToken(res.data.token);
             setUser(res.data.user);
             setActiveModule('dashboard');
         } catch (e2) {
-            setAuthErr(errMsg(e2, 'Invalid email or password.'));
+            setAuthErr(errMsg(e2, 'Invalid email, phone number, or password.'));
         } finally {
             setAuthBusy(false);
         }
@@ -559,65 +565,123 @@ export default function SchoolHubPortal() {
 
                                 {authMode === 'login' ? (
                                     <>
-                                        <form onSubmit={handleLogin} className="mt-5 space-y-4">
-                                            <div>
-                                                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                                                    Email Address, Account ID, or Phone
-                                                </label>
-                                                <input
-                                                    required
-                                                    type="text"
-                                                    value={loginEmail}
-                                                    onChange={(e) => setLoginEmail(e.target.value)}
-                                                    placeholder="Email, Student Code (e.g. AMA-001), or Parent Phone"
-                                                    className="input"
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
-                                                <div className="relative">
+                                        <div className="mt-4 flex rounded-lg bg-slate-100 p-1 text-[11px] font-bold">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setLoginMethod('credentials');
+                                                    setAuthErr('');
+                                                }}
+                                                className={`flex-1 rounded-md py-1.5 transition ${
+                                                    loginMethod === 'credentials'
+                                                        ? 'bg-white text-[#364c83] shadow-xs'
+                                                        : 'text-slate-600'
+                                                }`}
+                                            >
+                                                Staff, Student &amp; Email
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setLoginMethod('parent_phone');
+                                                    setAuthErr('');
+                                                }}
+                                                className={`flex-1 rounded-md py-1.5 transition ${
+                                                    loginMethod === 'parent_phone'
+                                                        ? 'bg-white text-[#364c83] shadow-xs'
+                                                        : 'text-slate-600'
+                                                }`}
+                                            >
+                                                Parent (Phone Only)
+                                            </button>
+                                        </div>
+
+                                        {loginMethod === 'parent_phone' ? (
+                                            <form onSubmit={handleLogin} className="mt-4 space-y-4">
+                                                <div>
+                                                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                        Registered Parent Phone Number
+                                                    </label>
                                                     <input
                                                         required
-                                                        type={showLoginPassword ? 'text' : 'password'}
-                                                        value={loginPassword}
-                                                        onChange={(e) => setLoginPassword(e.target.value)}
-                                                        placeholder="••••••••"
-                                                        className="input pr-10"
+                                                        type="tel"
+                                                        value={parentPhoneLogin}
+                                                        onChange={(e) => setParentPhoneLogin(e.target.value)}
+                                                        placeholder="e.g. 024 123 4567"
+                                                        className="input"
                                                     />
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setShowLoginPassword((v) => !v)}
-                                                        aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
-                                                        title={showLoginPassword ? 'Hide password' : 'Show password'}
-                                                        className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700"
-                                                    >
-                                                        {showLoginPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                                                    </button>
+                                                    <span className="mt-1 block text-[11px] text-slate-400">
+                                                        No email or password needed — enter the phone number linked to your ward.
+                                                    </span>
                                                 </div>
-                                            </div>
-                                            <button
-                                                type="submit"
-                                                disabled={authBusy}
-                                                className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#364c83] py-2.5 text-sm font-bold text-white hover:bg-[#1f2d57] disabled:opacity-50"
-                                            >
-                                                {authBusy && <Loader2 size={16} className="animate-spin" />}
-                                                Sign In to School Hub
-                                            </button>
-                                        </form>
+                                                <button
+                                                    type="submit"
+                                                    disabled={authBusy}
+                                                    className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#364c83] py-2.5 text-sm font-bold text-white hover:bg-[#1f2d57] disabled:opacity-50"
+                                                >
+                                                    {authBusy && <Loader2 size={16} className="animate-spin" />}
+                                                    Sign In as Parent
+                                                </button>
+                                            </form>
+                                        ) : (
+                                            <form onSubmit={handleLogin} className="mt-4 space-y-4">
+                                                <div>
+                                                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                        Email Address, Account ID, or Phone
+                                                    </label>
+                                                    <input
+                                                        required
+                                                        type="text"
+                                                        value={loginEmail}
+                                                        onChange={(e) => setLoginEmail(e.target.value)}
+                                                        placeholder="Email, Student Code (e.g. 1033250077-001), or Teacher Code"
+                                                        className="input"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+                                                    <div className="relative">
+                                                        <input
+                                                            required
+                                                            type={showLoginPassword ? 'text' : 'password'}
+                                                            value={loginPassword}
+                                                            onChange={(e) => setLoginPassword(e.target.value)}
+                                                            placeholder="••••••••"
+                                                            className="input pr-10"
+                                                        />
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setShowLoginPassword((v) => !v)}
+                                                            aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                                                            title={showLoginPassword ? 'Hide password' : 'Show password'}
+                                                            className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700"
+                                                        >
+                                                            {showLoginPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                                <button
+                                                    type="submit"
+                                                    disabled={authBusy}
+                                                    className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#364c83] py-2.5 text-sm font-bold text-white hover:bg-[#1f2d57] disabled:opacity-50"
+                                                >
+                                                    {authBusy && <Loader2 size={16} className="animate-spin" />}
+                                                    Sign In to School Hub
+                                                </button>
+                                            </form>
+                                        )}
 
                                         <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-[11px] text-slate-600 space-y-1.5">
-                                            <div className="font-bold text-slate-800">How Students &amp; Parents Sign In</div>
+                                            <div className="font-bold text-slate-800">One-Time Sign In (School Hub &amp; ExamHub)</div>
                                             <div>
-                                                <strong className="text-slate-800">Students:</strong> Use your{' '}
-                                                <span className="font-semibold">Student Code</span> (e.g. <code className="font-mono text-[#364c83]">AMA-001</code>) or{' '}
-                                                <span className="font-semibold">Email</span> from your school. Default password:{' '}
-                                                <code className="font-mono text-slate-800">Student2026#</code>
+                                                <strong className="text-slate-800">Students:</strong> Sign in once with your{' '}
+                                                <span className="font-semibold">Student Code</span> (e.g. <code className="font-mono text-[#364c83]">1033250077-001</code>) and password (default:{' '}
+                                                <code className="font-mono text-slate-800">Student2026#</code>) — accesses both School Hub &amp; ExamHub.
                                             </div>
                                             <div>
-                                                <strong className="text-slate-800">Parents / Guardians:</strong> Use the{' '}
-                                                <span className="font-semibold">Email</span> or{' '}
-                                                <span className="font-semibold">Phone Number</span> registered with your ward. Default password:{' '}
-                                                <code className="font-mono text-slate-800">Parent2026#</code>
+                                                <strong className="text-slate-800">Parents / Guardians:</strong> Switch to{' '}
+                                                <span className="font-semibold">Parent (Phone Only)</span> above and enter your{' '}
+                                                <span className="font-semibold">Phone Number</span> (no email or password required).
                                             </div>
                                         </div>
                                     </>

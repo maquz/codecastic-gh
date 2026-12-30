@@ -1570,14 +1570,22 @@ function StudentAuthView({
                 const res = await api.post('/api/auth/register', payload);
                 onAuthenticated(res.data.user, res.data.token);
             } else if (mode === 'login') {
+                const trimmedSchoolCode = schoolCode.trim().toUpperCase();
+                const trimmedIdent = name.trim() || email.trim();
                 const res = await api.post(
                     '/api/auth/login',
                     !isGesPromo && studentLoginType === 'school'
-                        ? {
-                              schoolCode: schoolCode.trim().toUpperCase(),
-                              studentIdentifier: name.trim() || email.trim(),
-                              password: password || 'Student2026#',
-                          }
+                        ? trimmedSchoolCode
+                            ? {
+                                  schoolCode: trimmedSchoolCode,
+                                  studentIdentifier: trimmedIdent,
+                                  password: password || 'Student2026#',
+                              }
+                            : {
+                                  email: trimmedIdent,
+                                  studentIdentifier: trimmedIdent,
+                                  password: password || 'Student2026#',
+                              }
                         : {
                               email: email.trim(),
                               password,
@@ -2085,25 +2093,24 @@ function StudentAuthView({
                         <form onSubmit={submit} className="mt-3 space-y-4">
                             {mode === 'login' && !isGesPromo && studentLoginType === 'school' ? (
                                 <>
-                                    <Field label="School Join Code">
+                                    <Field label="School Join Code (Optional if using Student ID)">
                                         <input
-                                            required
                                             value={schoolCode}
                                             onChange={(e) => setSchoolCode(e.target.value.toUpperCase())}
-                                            placeholder="e.g. SCH-XXXX"
+                                            placeholder="e.g. SCH-XXXX (or leave blank with Student ID)"
                                             className="input font-mono font-bold tracking-wide text-[#364c83]"
                                         />
                                         <span className="text-[11px] text-slate-400 mt-1 block">
-                                            Assigned by your school or ICT lab teacher
+                                            Required only if signing in with your Full Name instead of Student ID
                                         </span>
                                     </Field>
 
-                                    <Field label="Student Full Name or Student ID">
+                                    <Field label="Student ID or Full Name">
                                         <input
                                             required
                                             value={name}
                                             onChange={(e) => setName(e.target.value)}
-                                            placeholder="e.g. Kwame Osei or STU-001"
+                                            placeholder="e.g. 1033250077-001 or Kwame Osei"
                                             className="input"
                                         />
                                     </Field>

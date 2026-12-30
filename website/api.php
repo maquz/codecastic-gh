@@ -1742,13 +1742,36 @@ if ($route === 'auth/register' && $method === 'POST') {
 if ($route === 'auth/login' && $method === 'POST') {
     $b = getJsonBody();
     $email = strtolower(trim((string)($b['email'] ?? '')));
+    $parentPhone = trim((string)($b['parentPhone'] ?? ''));
     $schoolCode = strtoupper(trim((string)($b['schoolCode'] ?? '')));
     $studentIdentifier = trim((string)($b['studentIdentifier'] ?? ($b['studentName'] ?? ($b['name'] ?? ''))));
     $password = (string)($b['password'] ?? '');
 
     $found = null;
+    $normPhone = function($val) {
+        $d = preg_replace('/\D+/', '', (string)$val);
+        return strlen($d) >= 9 ? substr($d, -9) : $d;
+    };
 
-    if ($schoolCode !== '' && $studentIdentifier !== '') {
+    if ($parentPhone !== '' || ($email !== '' && $password === '' && strlen(preg_replace('/\D+/', '', $email)) >= 9)) {
+        // Parent passwordless sign-in using registered phone number only
+        $targetDigits = $normPhone($parentPhone !== '' ? $parentPhone : $email);
+        if (strlen($targetDigits) < 9) {
+            errorOut('Enter a valid parent phone number', 400);
+        }
+        foreach ($db['users'] as $u) {
+            $isParent = (($u['role'] ?? '') === 'parent' || ($u['accountType'] ?? '') === 'parent');
+            if (!$isParent) continue;
+            $uPhone = $normPhone($u['phone'] ?? ($u['guardianPhone'] ?? ''));
+            if ($uPhone !== '' && $uPhone === $targetDigits) {
+                $found = $u;
+                break;
+            }
+        }
+        if (!$found) {
+            errorOut('No parent account found with this phone number. Please check with your school.', 404);
+        }
+    } elseif ($schoolCode !== '' && $studentIdentifier !== '') {
         // School student login via School Code (or Student ID) + Name or Student Code
         $normText = function($val) {
             return preg_replace('/\s+/', ' ', strtolower(trim((string)$val)));
