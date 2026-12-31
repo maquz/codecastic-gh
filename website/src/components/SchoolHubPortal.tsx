@@ -627,36 +627,42 @@ export default function SchoolHubPortal() {
                                             <form onSubmit={handleLogin} className="mt-4 space-y-4">
                                                 <div>
                                                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                                                        Email Address, Account ID, or Phone
+                                                        Email Address, Account ID, or Parent Phone Number
                                                     </label>
                                                     <input
                                                         required
                                                         type="text"
                                                         value={loginEmail}
                                                         onChange={(e) => setLoginEmail(e.target.value)}
-                                                        placeholder="Email, Student Code (e.g. 1033250077-001), or Teacher Code"
+                                                        placeholder="Email, Student Code (e.g. 1033250077-001), or Parent Phone (e.g. 024...)"
                                                         className="input"
                                                     />
+                                                    <span className="mt-1 block text-[11px] text-slate-500">
+                                                        Parents: enter your registered phone number to verify and gain access (no password needed).
+                                                    </span>
                                                 </div>
                                                 <div>
-                                                    <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+                                                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                                        Password {loginEmail.replace(/\D/g, '').length >= 9 ? '(Optional for Parents)' : ''}
+                                                    </label>
                                                     <div className="relative">
                                                         <input
-                                                            required
+                                                            required={loginEmail.replace(/\D/g, '').length < 9}
                                                             type={showLoginPassword ? 'text' : 'password'}
                                                             value={loginPassword}
                                                             onChange={(e) => setLoginPassword(e.target.value)}
                                                             placeholder="••••••••"
-                                                            className="input pr-10"
+                                                            className="input pr-20"
                                                         />
                                                         <button
                                                             type="button"
                                                             onClick={() => setShowLoginPassword((v) => !v)}
                                                             aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
                                                             title={showLoginPassword ? 'Hide password' : 'Show password'}
-                                                            className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700"
+                                                            className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-200 hover:text-slate-900"
                                                         >
-                                                            {showLoginPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                                            {showLoginPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                                                            {showLoginPassword ? 'Hide' : 'Show'}
                                                         </button>
                                                     </div>
                                                 </div>
