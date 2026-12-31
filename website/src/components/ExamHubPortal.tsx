@@ -1060,155 +1060,165 @@ export default function ExamHubPortal({
         <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col w-full max-w-full overflow-x-hidden">
             {/* Full-screen Portal Top Bar */}
             <header className="sticky top-0 z-30 border-b border-slate-200 bg-white shadow-sm w-full max-w-full">
-                <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
-                    <div className="flex items-center gap-3">
-                        <a
-                            href="/school-hub"
-                            onClick={(e) => {
-                                e.preventDefault();
-                                navigate('/school-hub');
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#364c83] transition hover:bg-indigo-100"
-                        >
-                            <School size={14} />
-                            School Hub
-                        </a>
-                        <a
-                            href="/"
-                            onClick={(e) => {
-                                e.preventDefault();
-                                navigate('/');
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-100"
-                        >
-                            <ArrowLeft size={14} />
-                            Back to Website
-                        </a>
-                        <div className="h-5 w-px bg-slate-200 hidden sm:block" />
+                <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+                    {/* Left: Brand & Clear Navigation */}
+                    <div className="flex flex-wrap items-center gap-3">
                         <div className="flex items-center gap-2.5">
-                            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#364c83] text-white">
+                            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#364c83] text-white shrink-0">
                                 <GraduationCap size={19} />
                             </div>
                             <div>
-                                <div className="text-base font-bold leading-tight text-slate-900">ExamHub Portal</div>
-                                <p className="text-xs leading-tight text-slate-500">{sectionLabel}</p>
+                                <div className="text-sm sm:text-base font-extrabold leading-tight text-slate-900">
+                                    ExamHub Portal
+                                </div>
+                                <p className="text-[11px] leading-tight text-slate-500">{sectionLabel}</p>
                             </div>
+                        </div>
+
+                        <div className="h-5 w-px bg-slate-200 hidden sm:block" />
+
+                        <div className="flex items-center gap-2">
+                            <a
+                                href="/school-hub"
+                                onClick={(e) => {
+                                    e.preventDefault();
+                                    navigate('/school-hub');
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#364c83] transition hover:bg-indigo-100"
+                            >
+                                <School size={14} />
+                                School Hub
+                            </a>
+                            <a
+                                href="/"
+                                onClick={(e) => {
+                                    e.preventDefault();
+                                    navigate('/');
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-100"
+                            >
+                                <ArrowLeft size={14} />
+                                Website
+                            </a>
                         </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-3">
+                    {/* Right: Signed-in User & Role Switcher (only when multiple roles exist) */}
+                    <div className="flex flex-wrap items-center gap-2.5">
                         {tab === 'student' && user && !requiresAuth && (
-                            <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
+                            <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
                                 <UserCheck size={14} className="text-emerald-600 shrink-0" />
                                 <div className="leading-tight">
-                                    <span className="font-semibold text-slate-800">{user.name}</span>
-                                    <span className="text-slate-500">
+                                    <span className="font-bold text-slate-800">{user.name}</span>
+                                    <span className="text-slate-500 hidden sm:inline">
                                         {' '}
                                         &middot;{' '}
                                         {user.accountType === 'ges-promo'
                                             ? `${user.region} (${user.promotionRank})`
-                                            : user.schoolName
-                                            ? `${user.schoolName} (${levelLabel(user.gradeLevel)})`
                                             : levelLabel(user.gradeLevel)}
                                     </span>
                                 </div>
                                 <button
                                     type="button"
                                     onClick={handleStudentLogout}
-                                    className="ml-1 rounded px-1.5 py-0.5 text-xs font-medium text-red-600 hover:bg-red-50"
+                                    className="ml-1 rounded-md border border-red-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-600 hover:bg-red-50"
                                 >
                                     Sign out
                                 </button>
                             </div>
                         )}
 
-                        <nav className="flex items-center gap-1 rounded-lg bg-slate-100 p-1" aria-label="Portal mode">
-                            {(!user || (!isSchoolAdminUser(user) && !isTeacherUser(user))) && (
-                                <button
-                                    type="button"
-                                    onClick={() => setTab('student')}
-                                    className={`rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold transition ${
-                                        tab === 'student' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'
-                                    }`}
-                                >
-                                    {user?.accountType === 'ges-promo' ? 'GES Promotion Portal' : 'Student Portal'}
-                                </button>
-                            )}
+                        {(!user || isSchoolAdminUser(user) || isTeacherUser(user) || hasAdminAccess) && (
+                            <nav className="flex items-center gap-1 rounded-lg bg-slate-100 p-1" aria-label="Portal mode">
+                                {(!user || (!isSchoolAdminUser(user) && !isTeacherUser(user))) && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setTab('student')}
+                                        className={`rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold transition ${
+                                            tab === 'student' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'
+                                        }`}
+                                    >
+                                        {user?.accountType === 'ges-promo' ? 'GES Promotion Portal' : 'Student Portal'}
+                                    </button>
+                                )}
 
-                            {isSchoolAdminUser(user) && (
-                                <button
-                                    type="button"
-                                    onClick={() => setTab('school')}
-                                    className={`rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
-                                        tab === 'school' ? 'bg-[#364c83] text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                                    }`}
-                                >
-                                    <School size={13} />
-                                    School Admin
-                                </button>
-                            )}
+                                {isSchoolAdminUser(user) && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setTab('school')}
+                                        className={`rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
+                                            tab === 'school' ? 'bg-[#364c83] text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                    >
+                                        <School size={13} />
+                                        School Admin
+                                    </button>
+                                )}
 
-                            {isTeacherUser(user) && (
-                                <button
-                                    type="button"
-                                    onClick={() => setTab('teacher')}
-                                    className={`rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
-                                        tab === 'teacher' ? 'bg-[#364c83] text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                                    }`}
-                                >
-                                    <UserCheck size={13} />
-                                    Teacher Portal
-                                </button>
-                            )}
+                                {isTeacherUser(user) && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setTab('teacher')}
+                                        className={`rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
+                                            tab === 'teacher' ? 'bg-[#364c83] text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                    >
+                                        <UserCheck size={13} />
+                                        Teacher Portal
+                                    </button>
+                                )}
 
-                            {!user && (
-                                <button
-                                    type="button"
-                                    onClick={() => setShowSchoolAuthModal(true)}
-                                    className="rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-600 hover:text-[#364c83] transition flex items-center gap-1.5"
-                                    title="School Head & Subject Teacher Portal"
-                                >
-                                    <School size={13} />
-                                    Schools &amp; Teachers
-                                </button>
-                            )}
+                                {!user && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowSchoolAuthModal(true)}
+                                        className="rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-600 hover:text-[#364c83] transition flex items-center gap-1.5"
+                                        title="School Head & Subject Teacher Portal"
+                                    >
+                                        <School size={13} />
+                                        Schools &amp; Teachers
+                                    </button>
+                                )}
 
-                            {hasAdminAccess && (
-                                <button
-                                    type="button"
-                                    onClick={() => setTab('admin')}
-                                    className={`rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
-                                        tab === 'admin' ? 'bg-[#364c83] text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                                    }`}
-                                >
-                                    {isSuperAdmin ? (
-                                        <>
-                                            <Crown size={13} className="text-amber-400" />
-                                            Super Admin
-                                        </>
-                                    ) : isEditor ? (
-                                        <>
-                                            <Pencil size={13} />
-                                            Quiz Editor
-                                        </>
-                                    ) : (
-                                        <>
-                                            <ShieldCheck size={13} />
-                                            Admin Portal
-                                        </>
-                                    )}
-                                </button>
-                            )}
-                        </nav>
+                                {hasAdminAccess && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setTab('admin')}
+                                        className={`rounded-md px-3 py-1.5 text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 ${
+                                            tab === 'admin' ? 'bg-[#364c83] text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                    >
+                                        {isSuperAdmin ? (
+                                            <>
+                                                <Crown size={13} className="text-amber-400" />
+                                                Super Admin
+                                            </>
+                                        ) : isEditor ? (
+                                            <>
+                                                <Pencil size={13} />
+                                                Quiz Editor
+                                            </>
+                                        ) : (
+                                            <>
+                                                <ShieldCheck size={13} />
+                                                Admin Portal
+                                            </>
+                                        )}
+                                    </button>
+                                )}
+                            </nav>
+                        )}
                     </div>
                 </div>
 
-                {/* Exam Sub-Header: Once an exam is selected, only show the selected exam (do not show the other exam buttons) */}
+                {/* Exam Sub-Header: Clean Exam Level & School Context */}
                 <div className="border-t border-slate-100 bg-slate-50/70 w-full">
                     <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-2 sm:px-6">
-                        <div className="flex items-center gap-2">
-                            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Selected Exam:</span>
-                            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#364c83] px-3.5 py-1 text-xs font-bold text-white shadow-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                Exam Level:
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#364c83] px-3 py-0.5 text-xs font-bold text-white shadow-xs">
                                 <GraduationCap size={13} />
                                 {tab === 'student' && user && !requiresAuth
                                     ? user.accountType === 'ges-promo'
@@ -1220,6 +1230,11 @@ export default function ExamHubPortal({
                                         : currentTrack?.label || sectionLabel
                                     : currentTrack?.label || sectionLabel}
                             </span>
+                            {tab === 'student' && user?.schoolName && !requiresAuth && (
+                                <span className="text-xs font-medium text-slate-600 hidden sm:inline">
+                                    · {user.schoolName}
+                                </span>
+                            )}
                         </div>
                         {(!user || requiresAuth) && (
                             <button
