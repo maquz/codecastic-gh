@@ -4522,7 +4522,7 @@ if ($route === 'ai/draft-remark' && $method === 'POST') {
 if ($route === 'ai/generate-questions' && $method === 'POST') {
     $b = getJsonBody();
     $token = trim((string)($b['token'] ?? ''));
-    $user = findUserByToken($db, $token);
+    $user = getUserByToken($db, $token);
     if (!$user) errorOut('Authentication required', 401);
     $role = strtolower((string)($user['role'] ?? ''));
     $allowed = isTeacherRecord($user) || isSchoolAdminRecord($user) || isSuperAdminUser($user) || in_array($role, ['admin', 'editor', 'superadmin', 'principal', 'teacher'], true);
@@ -4556,6 +4556,11 @@ if ($route === 'ai/generate-questions' && $method === 'POST') {
         errorOut('Gemini AI could not generate questions right now. Please try again.', 502);
     }
     $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim($raw));
+    $startPos = strpos($clean, '[');
+    $endPos = strrpos($clean, ']');
+    if ($startPos !== false && $endPos !== false && $endPos > $startPos) {
+        $clean = substr($clean, $startPos, $endPos - $startPos + 1);
+    }
     $parsed = json_decode($clean, true);
     if (!is_array($parsed) || empty($parsed)) {
         errorOut('AI returned an unexpected format. Please try again.', 502);
