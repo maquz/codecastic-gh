@@ -1099,6 +1099,7 @@ export default function SchoolHubPortal() {
                     {activeModule === 'settings' && hubRole === 'principal' && (
                         <SchoolSetupModule
                             token={token}
+                            user={user}
                             school={school}
                             onRefresh={() => loadAllData(token, hubRole)}
                             flash={flash}
@@ -4089,7 +4090,7 @@ function CommunicationModule({ hubRole, token, user, announcements, messages, co
 /* ================================================================== */
 /* MODULE 7: School Setup (Principal Only)                            */
 /* ================================================================== */
-function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
+function SchoolSetupModule({ token, user, school, onRefresh, flash }: any) {
     const normalizeCategory = (cat?: string) => {
         const c = String(cat || 'basic_full').toLowerCase();
         if (c === 'basic') return 'basic_full';
@@ -4097,30 +4098,33 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
         return SCHOOL_CLASSIFICATIONS.some((x) => x.value === c) ? c : 'basic_full';
     };
     const [name, setName] = useState(school?.name || '');
+    const [logoUrl, setLogoUrl] = useState(school?.logoUrl || '');
     const [category, setCategory] = useState(normalizeCategory(school?.category));
     const [academicYear, setAcademicYear] = useState(school?.academicYear || '2026/2027');
     const [activeTerm, setActiveTerm] = useState(school?.activeTerm || 'Term 1');
     const [termsMap, setTermsMap] = useState<Record<string, { startDate: string; vacationDate: string; nextTermDate: string }>>(() => {
         const saved = school?.terms || {};
+        const t1Next = saved['Term 1']?.nextTermDate || (school?.activeTerm === 'Term 1' || !school?.activeTerm ? school?.nextTermDate || '' : '');
+        const t2Next = saved['Term 2']?.nextTermDate || (school?.activeTerm === 'Term 2' ? school?.nextTermDate || '' : '');
         return {
             'Term 1': {
                 startDate: saved['Term 1']?.startDate || '',
                 vacationDate: saved['Term 1']?.vacationDate || (school?.activeTerm === 'Term 1' || !school?.activeTerm ? school?.vacationDate || '' : ''),
-                nextTermDate: saved['Term 1']?.nextTermDate || (school?.activeTerm === 'Term 1' || !school?.activeTerm ? school?.nextTermDate || '' : ''),
+                nextTermDate: t1Next,
             },
             'Term 2': {
-                startDate: saved['Term 2']?.startDate || '',
+                startDate: saved['Term 2']?.startDate || t1Next || '',
                 vacationDate: saved['Term 2']?.vacationDate || (school?.activeTerm === 'Term 2' ? school?.vacationDate || '' : ''),
-                nextTermDate: saved['Term 2']?.nextTermDate || (school?.activeTerm === 'Term 2' ? school?.nextTermDate || '' : ''),
+                nextTermDate: t2Next,
             },
             'Term 3': {
-                startDate: saved['Term 3']?.startDate || '',
+                startDate: saved['Term 3']?.startDate || t2Next || '',
                 vacationDate: saved['Term 3']?.vacationDate || (school?.activeTerm === 'Term 3' ? school?.vacationDate || '' : ''),
                 nextTermDate: saved['Term 3']?.nextTermDate || (school?.activeTerm === 'Term 3' ? school?.nextTermDate || '' : ''),
             },
         };
     });
-    const [headteacherName, setHeadteacherName] = useState(school?.headteacherName || '');
+    const [headteacherName, setHeadteacherName] = useState(school?.headteacherName || user?.name || '');
     const [region, setRegion] = useState(school?.region || 'Greater Accra');
     const [district, setDistrict] = useState(school?.district || getDistrictsForRegion(school?.region || 'Greater Accra')[0] || '');
     const [town, setTown] = useState(school?.town || '');
@@ -4129,15 +4133,55 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
     const [address, setAddress] = useState(school?.address || '');
     const [busy, setBusy] = useState(false);
 
+    useEffect(() => {
+        if (!school) return;
+        if (school.name && !name) setName(school.name);
+        if (school.logoUrl && !logoUrl) setLogoUrl(school.logoUrl);
+        if (!headteacherName && (school.headteacherName || user?.name)) {
+            setHeadteacherName(school.headteacherName || user?.name || '');
+        }
+    }, [school, user?.name]);
+
+    const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (!file.type.startsWith('image/')) {
+            flash(false, 'Please select a valid image file (PNG, JPG, WebP, or SVG) for the school logo.');
+            e.target.value = '';
+            return;
+        }
+        if (file.size > 1024 * 1024) {
+            flash(false, 'Logo image is too large. Please upload an image under 1MB.');
+            e.target.value = '';
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+            if (typeof reader.result === 'string') setLogoUrl(reader.result);
+        };
+        reader.readAsDataURL(file);
+    };
+
     const activeTermDates = termsMap[activeTerm] || { startDate: '', vacationDate: '', nextTermDate: '' };
     const updateTermField = (termKey: string, field: 'startDate' | 'vacationDate' | 'nextTermDate', val: string) => {
-        setTermsMap((prev) => ({
-            ...prev,
-            [termKey]: {
-                ...(prev[termKey] || { startDate: '', vacationDate: '', nextTermDate: '' }),
-                [field]: val,
-            },
-        }));
+        setTermsMap((prev) => {
+            const next = {
+                ...prev,
+                [termKey]: {
+                    ...(prev[termKey] || { startDate: '', vacationDate: '', nextTermDate: '' }),
+                    [field]: val,
+                },
+            };
+            // Automatically carry "Next Term Begins" into the following term's Start Date
+            if (field === 'nextTermDate') {
+                if (termKey === 'Term 1') {
+                    next['Term 2'] = { ...(next['Term 2'] || { startDate: '', vacationDate: '', nextTermDate: '' }), startDate: val };
+                } else if (termKey === 'Term 2') {
+                    next['Term 3'] = { ...(next['Term 3'] || { startDate: '', vacationDate: '', nextTermDate: '' }), startDate: val };
+                }
+            }
+            return next;
+        });
     };
 
     const save = async (e: FormEvent) => {
@@ -4147,6 +4191,7 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
             await api.post('/api/schoolhub/settings/save', {
                 token,
                 name,
+                logoUrl,
                 category,
                 academicYear,
                 activeTerm,
@@ -4161,7 +4206,7 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
                 phone,
                 address,
             });
-            flash(true, 'School, classification & academic term settings saved.');
+            flash(true, 'School, logo, classification & academic term settings saved.');
             onRefresh();
         } catch (err) {
             flash(false, errMsg(err, 'Could not save settings.'));
@@ -4173,6 +4218,38 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
     return (
         <form onSubmit={save} className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs space-y-5 max-w-3xl">
             <h2 className="text-base font-extrabold text-slate-900">Academic Terms &amp; School Configuration</h2>
+
+            {/* School Logo Capture */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                    <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-slate-200 bg-white overflow-hidden shrink-0">
+                        {logoUrl ? (
+                            <img src={logoUrl} alt="School Logo" className="h-full w-full object-contain p-1" />
+                        ) : (
+                            <School size={24} className="text-slate-300" />
+                        )}
+                    </div>
+                    <div>
+                        <div className="text-xs font-bold text-slate-800">School Logo (Printed on Report Cards)</div>
+                        <div className="text-[11px] text-slate-500">Upload your school crest or badge (PNG/JPG, max 1MB).</div>
+                    </div>
+                </div>
+                <div className="flex items-center gap-2">
+                    <label className="cursor-pointer rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-[#364c83] hover:bg-indigo-100">
+                        {logoUrl ? 'Change Logo' : 'Upload Logo'}
+                        <input type="file" accept="image/*" className="hidden" onChange={handleLogoUpload} />
+                    </label>
+                    {logoUrl && (
+                        <button
+                            type="button"
+                            onClick={() => setLogoUrl('')}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                        >
+                            Remove
+                        </button>
+                    )}
+                </div>
+            </div>
             <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">School Name</label>
@@ -5618,8 +5695,15 @@ function ReportCardModal({
                     <X size={18} />
                 </button>
 
-                {/* 1 & 2. Centered Top School Details with District & Region */}
+                {/* 1 & 2. Centered Top School Details with Logo, District & Region */}
                 <div className="text-center border-b-2 border-[#364c83] pb-2.5 print:pb-2 space-y-0.5">
+                    {school?.logoUrl && (
+                        <img
+                            src={school.logoUrl}
+                            alt={school?.name || 'School Logo'}
+                            className="h-14 w-14 print:h-12 print:w-12 object-contain mx-auto mb-1"
+                        />
+                    )}
                     <h2 className="text-lg sm:text-xl print:text-lg font-extrabold uppercase tracking-wide text-[#364c83]">
                         {school?.name || 'School Hub Academy'}
                     </h2>

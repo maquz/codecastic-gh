@@ -6834,7 +6834,7 @@ if ($route === 'schoolhub/settings/save' && $method === 'POST') {
     $updated = null;
     foreach (($db['schools'] ?? []) as $idx => $s) {
         if (($s['id'] ?? '') === ($user['schoolId'] ?? '')) {
-            foreach (['name', 'category', 'academicYear', 'activeTerm', 'vacationDate', 'nextTermDate', 'headteacherName', 'motto', 'phone', 'address', 'region', 'district', 'town'] as $k) {
+            foreach (['name', 'logoUrl', 'category', 'academicYear', 'activeTerm', 'vacationDate', 'nextTermDate', 'headteacherName', 'motto', 'phone', 'address', 'region', 'district', 'town'] as $k) {
                 if (isset($b[$k])) $s[$k] = trim((string)$b[$k]);
             }
             if (isset($b['terms']) && is_array($b['terms'])) {
