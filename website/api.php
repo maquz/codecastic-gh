@@ -3744,26 +3744,38 @@ function getAiSettings($db) {
     return $settings;
 }
 
-function callGeminiApi($prompt, $apiKey, $model = 'gemini-1.5-flash') {
-    if (empty($apiKey)) return null;
+function callGeminiApi($prompt, $apiKey, $model = 'gemini-2.5-flash', &$lastError = null, $maxTokens = 2500) {
+    if (empty($apiKey)) {
+        $lastError = 'No Gemini API key configured.';
+        return null;
+    }
 
     $modelMap = [
-        'gemini-3.5-flash-lite' => 'gemini-1.5-flash',
-        'gemini-3.5-flash' => 'gemini-1.5-flash',
-        'gemini-3.8-flash' => 'gemini-1.5-pro',
-        'gemini-2.5-flash' => 'gemini-2.0-flash',
+        'gemini-3.5-flash-lite' => 'gemini-2.5-flash-lite',
+        'gemini-3.5-flash' => 'gemini-2.5-flash',
+        'gemini-3.8-flash' => 'gemini-2.5-pro',
+        'gemini-2.5-flash' => 'gemini-2.5-flash',
         'gemini-2.0-flash-exp' => 'gemini-2.0-flash',
-        'gemini-2.0-flash-lite' => 'gemini-2.0-flash-lite'
+        'gemini-2.0-flash-lite' => 'gemini-2.0-flash-lite',
+        'gemini-1.5-flash' => 'gemini-2.5-flash',
+        'gemini-1.5-pro' => 'gemini-2.5-pro',
     ];
     $cleanModel = trim((string)$model);
     if (isset($modelMap[$cleanModel])) {
         $cleanModel = $modelMap[$cleanModel];
     }
     if (empty($cleanModel)) {
-        $cleanModel = 'gemini-1.5-flash';
+        $cleanModel = 'gemini-2.5-flash';
     }
 
-    $candidateModels = array_unique([$cleanModel, 'gemini-1.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash-8b', 'gemini-1.5-pro']);
+    $candidateModels = array_unique([
+        $cleanModel,
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash',
+        'gemini-2.0-flash-lite',
+        'gemini-1.5-flash',
+    ]);
 
     foreach ($candidateModels as $currentModel) {
         $url = "https://generativelanguage.googleapis.com/v1beta/models/{$currentModel}:generateContent?key=" . urlencode($apiKey);
@@ -3776,8 +3788,8 @@ function callGeminiApi($prompt, $apiKey, $model = 'gemini-1.5-flash') {
                 ]
             ],
             'generationConfig' => [
-                'temperature' => 0.2,
-                'maxOutputTokens' => 1200
+                'temperature' => 0.3,
+                'maxOutputTokens' => (int)$maxTokens
             ]
         ];
 
@@ -3794,18 +3806,24 @@ function callGeminiApi($prompt, $apiKey, $model = 'gemini-1.5-flash') {
                 'x-goog-api-key: ' . $apiKey,
                 'Content-Length: ' . strlen($jsonData)
             ]);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 15);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 25);
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
             curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
 
             $response = curl_exec($ch);
             $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $curlErr = curl_error($ch);
             curl_close($ch);
 
             if ($httpCode >= 200 && $httpCode < 300 && $response) {
                 $parsed = json_decode($response, true);
                 $text = $parsed['candidates'][0]['content']['parts'][0]['text'] ?? null;
                 if ($text) return trim($text);
+            } elseif ($response) {
+                $errParsed = json_decode($response, true);
+                $lastError = $errParsed['error']['message'] ?? "HTTP {$httpCode} from Gemini ({$currentModel})";
+            } elseif ($curlErr) {
+                $lastError = "Connection error: {$curlErr}";
             }
         }
 
@@ -3815,7 +3833,7 @@ function callGeminiApi($prompt, $apiKey, $model = 'gemini-1.5-flash') {
                 'method' => 'POST',
                 'header' => "Content-Type: application/json\r\nx-goog-api-key: {$apiKey}\r\nContent-Length: " . strlen($jsonData) . "\r\n",
                 'content' => $jsonData,
-                'timeout' => 15,
+                'timeout' => 25,
                 'ignore_errors' => true
             ],
             'ssl' => [
@@ -3829,6 +3847,9 @@ function callGeminiApi($prompt, $apiKey, $model = 'gemini-1.5-flash') {
             $parsed = json_decode($response, true);
             $text = $parsed['candidates'][0]['content']['parts'][0]['text'] ?? null;
             if ($text) return trim($text);
+            if (!empty($parsed['error']['message'])) {
+                $lastError = $parsed['error']['message'];
+            }
         }
     }
 
@@ -4551,9 +4572,10 @@ if ($route === 'ai/generate-questions' && $method === 'POST') {
         . "Respond ONLY with a valid JSON array (no markdown fences):\n"
         . "[{\"text\":\"...\",\"passage\":\"...\",\"options\":[\"...\",\"...\",\"...\",\"...\"],\"correctIndex\":0,\"explanation\":\"...\"}]";
 
-    $raw = callGeminiApi($prompt, $ai['apiKey'], $ai['model']);
+    $aiErr = null;
+    $raw = callGeminiApi($prompt, $ai['apiKey'], $ai['model'], $aiErr, 3200);
     if (!$raw) {
-        errorOut('Gemini AI could not generate questions right now. Please try again.', 502);
+        errorOut('Gemini AI could not generate questions' . ($aiErr ? ': ' . $aiErr : ' right now. Please try again.'), 502);
     }
     $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim($raw));
     $startPos = strpos($clean, '[');
