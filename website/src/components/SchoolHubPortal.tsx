@@ -4,6 +4,7 @@ import { api } from '../lib/client';
 import { TRACKS } from '../exams';
 import { navigate } from '../ui';
 import { GHANA_REGIONS, getDistrictsForRegion } from '../lib/ghanaRegions';
+import PlayAndPrizesHub from './PlayAndPrizesHub';
 import {
     CatalogSubjectItem,
     mergeSchoolSubjects,
@@ -59,6 +60,7 @@ type HubModule =
     | 'lessons'
     | 'finance'
     | 'communication'
+    | 'play'
     | 'settings'
     | 'examhub';
 
@@ -257,6 +259,12 @@ export default function SchoolHubPortal() {
                 roles: ['principal', 'parent'], // Strictly hidden from Teachers & Students
             },
             { id: 'communication', label: 'Communication Hub', icon: MessageSquare, roles: ['principal', 'teacher', 'student', 'parent'] },
+            {
+                id: 'play',
+                label: hubRole === 'student' ? 'Play & Prizes' : 'Prizes & Rewards',
+                icon: Sparkles,
+                roles: ['principal', 'teacher', 'student'],
+            },
             { id: 'settings', label: 'School Setup', icon: Settings, roles: ['principal'] }, // Principal only!
             { id: 'examhub', label: 'ExamHub', icon: GraduationCap, roles: ['principal', 'teacher', 'student', 'parent'] },
         ];
@@ -1068,6 +1076,18 @@ export default function SchoolHubPortal() {
                             messages={messages}
                             contacts={contacts}
                             onRefresh={() => loadAllData(token, hubRole)}
+                            flash={flash}
+                        />
+                    )}
+
+                    {/* MODULE 6B: PLAY, PRIZES & SUPPORT HUB */}
+                    {activeModule === 'play' && (hubRole === 'principal' || hubRole === 'teacher' || hubRole === 'student') && (
+                        <PlayAndPrizesHub
+                            hubRole={hubRole}
+                            token={token}
+                            user={user}
+                            availableSubjects={availableSubjects}
+                            onNavigateCommunication={() => setActiveModule('communication')}
                             flash={flash}
                         />
                     )}

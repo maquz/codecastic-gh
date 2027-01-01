@@ -4646,6 +4646,230 @@ if ($route === 'ai/website-chat' && $method === 'POST') {
 }
 
 // -------------------------------------------------------------
+// Gamification, School Prizes & AI Support Hint Endpoints
+// -------------------------------------------------------------
+
+if ($route === 'ai/hint' && $method === 'POST') {
+    $b = getJsonBody();
+    $token = trim((string)($b['token'] ?? ''));
+    $user = getUserByToken($db, $token);
+    if (!$user) errorOut('Authentication required', 401);
+
+    $subject = trim((string)($b['subject'] ?? 'General'));
+    $gradeLevel = trim((string)($b['gradeLevel'] ?? 'Basic 8'));
+    $question = trim((string)($b['question'] ?? ''));
+    $options = is_array($b['options'] ?? null) ? $b['options'] : [];
+    $correctIndex = (int)($b['correctIndex'] ?? 0);
+
+    $hint = null;
+    $ai = getAiSettings($db);
+    if (!empty($ai['enabled']) && !empty($ai['apiKey']) && $question !== '') {
+        $optLines = [];
+        foreach ($options as $idx => $opt) {
+            $optLines[] = chr(65 + $idx) . ". " . $opt;
+        }
+        $prompt = "You are a supportive Ghanaian tutor helping a $gradeLevel student in $subject.\n"
+            . "Question: $question\nOptions:\n" . implode("\n", $optLines) . "\n"
+            . "Give a helpful 1-2 sentence HINT to guide the student toward the right concept WITHOUT revealing the answer letter or exact option text.";
+        $hint = callGeminiApi($prompt, $ai['apiKey'], $ai['model'], $tmpErr, 200);
+    }
+
+    if (!$hint) {
+        $hint = "Break the question down into its key $subject concept and rule out options that clearly contradict the definition.";
+    }
+
+    jsonOut(['ok' => true, 'hint' => $hint]);
+}
+
+if ($route === 'gamification/status' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user, $hubRole) = shRequireRole($db, $b);
+
+    $schoolUsers = shScopeUsers($db['users'] ?? [], $user);
+    $leaderboard = [];
+    foreach ($schoolUsers as $su) {
+        $r = strtolower((string)($su['role'] ?? ''));
+        if ($r !== 'student') continue;
+        $leaderboard[] = [
+            'id' => $su['id'],
+            'name' => $su['name'] ?? 'Student',
+            'classSection' => $su['classSection'] ?? '',
+            'gradeLevel' => $su['gradeLevel'] ?? '',
+            'xp' => (int)($su['xp'] ?? 0),
+            'streak' => (int)($su['streak'] ?? 0),
+        ];
+    }
+    usort($leaderboard, function($a, $c) { return $c['xp'] - $a['xp']; });
+    $leaderboard = array_slice($leaderboard, 0, 15);
+
+    $prizes = shFilterBySchool($db['schoolhub_prizes'] ?? [], $user);
+    $redemptions = shFilterBySchool($db['schoolhub_prize_redemptions'] ?? [], $user);
+    if ($hubRole === 'student') {
+        $redemptions = array_values(array_filter($redemptions, function($r) use ($user) {
+            return (string)($r['studentId'] ?? '') === (string)$user['id'];
+        }));
+    }
+
+    jsonOut([
+        'ok' => true,
+        'xp' => (int)($user['xp'] ?? 0),
+        'streak' => (int)($user['streak'] ?? 0),
+        'badges' => is_array($user['badges'] ?? null) ? $user['badges'] : [],
+        'leaderboard' => $leaderboard,
+        'prizes' => array_values($prizes),
+        'redemptions' => array_values($redemptions),
+    ]);
+}
+
+if ($route === 'gamification/submit-game' && $method === 'POST') {
+    $b = getJsonBody();
+    $token = trim((string)($b['token'] ?? ''));
+    $user = getUserByToken($db, $token);
+    if (!$user) errorOut('Authentication required', 401);
+
+    $xpEarned = max(0, min(500, (int)($b['xpEarned'] ?? 15)));
+    $score = (int)($b['score'] ?? 0);
+    $total = (int)($b['total'] ?? 0);
+
+    if (isDemoAccount($user)) {
+        jsonOut([
+            'ok' => true,
+            'demo' => true,
+            'xpEarned' => $xpEarned,
+            'xp' => (int)($user['xp'] ?? 0) + $xpEarned,
+            'streak' => (int)($user['streak'] ?? 1),
+            'badges' => is_array($user['badges'] ?? null) ? $user['badges'] : [],
+        ]);
+    }
+
+    $today = date('Y-m-d');
+    $yesterday = date('Y-m-d', strtotime('-1 day'));
+    $updatedXp = (int)($user['xp'] ?? 0) + $xpEarned;
+    $streak = (int)($user['streak'] ?? 0);
+    $lastDay = (string)($user['lastActiveDate'] ?? '');
+    if ($lastDay !== $today) {
+        $streak = ($lastDay === $yesterday) ? ($streak + 1) : 1;
+    }
+
+    $badges = is_array($user['badges'] ?? null) ? $user['badges'] : [];
+    if (!in_array('First Game Completed', $badges, true)) $badges[] = 'First Game Completed';
+    if ($streak >= 3 && !in_array('3-Day Study Streak', $badges, true)) $badges[] = '3-Day Study Streak';
+    if ($total > 0 && $score >= $total && !in_array('Perfect Round', $badges, true)) $badges[] = 'Perfect Round';
+    if ($updatedXp >= 200 && !in_array('200 XP Achiever', $badges, true)) $badges[] = '200 XP Achiever';
+
+    foreach ($db['users'] as $i => $u) {
+        if ((string)($u['id'] ?? '') === (string)$user['id']) {
+            $db['users'][$i]['xp'] = $updatedXp;
+            $db['users'][$i]['streak'] = $streak;
+            $db['users'][$i]['lastActiveDate'] = $today;
+            $db['users'][$i]['badges'] = $badges;
+            break;
+        }
+    }
+    saveDb($db);
+
+    jsonOut([
+        'ok' => true,
+        'demo' => false,
+        'xpEarned' => $xpEarned,
+        'xp' => $updatedXp,
+        'streak' => $streak,
+        'badges' => $badges,
+    ]);
+}
+
+if ($route === 'schoolhub/prizes/save' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user) = shRequireRole($db, $b, ['principal', 'teacher']);
+    $title = trim((string)($b['title'] ?? ''));
+    if ($title === '') errorOut('Prize title is required', 400);
+    if (!isset($db['schoolhub_prizes'])) $db['schoolhub_prizes'] = [];
+    $rec = [
+        'id' => generateUuid(),
+        'schoolId' => $user['schoolId'] ?? '',
+        'schoolCode' => $user['schoolCode'] ?? '',
+        'title' => $title,
+        'description' => trim((string)($b['description'] ?? '')),
+        'xpCost' => max(10, (int)($b['xpCost'] ?? 100)),
+        'createdBy' => $user['name'] ?? 'Staff',
+        'createdAt' => round(microtime(true) * 1000),
+    ];
+    $db['schoolhub_prizes'][] = $rec;
+    saveDb($db);
+    jsonOut(['ok' => true, 'prize' => $rec], 201);
+}
+
+if ($route === 'schoolhub/prizes/delete' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user) = shRequireRole($db, $b, ['principal', 'teacher']);
+    $id = (string)($b['id'] ?? '');
+    $db['schoolhub_prizes'] = array_values(array_filter($db['schoolhub_prizes'] ?? [], function($p) use ($id, $user) {
+        if ((string)($p['id'] ?? '') !== $id) return true;
+        return ($p['schoolId'] ?? '') !== ($user['schoolId'] ?? '');
+    }));
+    saveDb($db);
+    jsonOut(['ok' => true]);
+}
+
+if ($route === 'schoolhub/prizes/redeem' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user) = shRequireRole($db, $b, ['student']);
+    $prizeId = (string)($b['prizeId'] ?? '');
+    $prize = null;
+    foreach (shFilterBySchool($db['schoolhub_prizes'] ?? [], $user) as $p) {
+        if ((string)($p['id'] ?? '') === $prizeId) {
+            $prize = $p;
+            break;
+        }
+    }
+    if (!$prize) errorOut('Prize not found', 404);
+    $cost = (int)($prize['xpCost'] ?? 100);
+    $curXp = (int)($user['xp'] ?? 0);
+    if ($curXp < $cost) errorOut("You need {$cost} XP to redeem this prize.", 400);
+
+    if (isDemoAccount($user)) {
+        jsonOut(['ok' => true, 'demo' => true, 'xp' => $curXp, 'message' => 'Demo preview: Prize redemption is not saved for demo accounts.']);
+    }
+
+    $newXp = $curXp - $cost;
+    foreach ($db['users'] as $i => $u) {
+        if ((string)($u['id'] ?? '') === (string)$user['id']) {
+            $db['users'][$i]['xp'] = $newXp;
+            break;
+        }
+    }
+    if (!isset($db['schoolhub_prize_redemptions'])) $db['schoolhub_prize_redemptions'] = [];
+    $db['schoolhub_prize_redemptions'][] = [
+        'id' => generateUuid(),
+        'schoolId' => $user['schoolId'] ?? '',
+        'schoolCode' => $user['schoolCode'] ?? '',
+        'prizeId' => $prize['id'],
+        'prizeTitle' => $prize['title'],
+        'xpCost' => $cost,
+        'studentId' => $user['id'],
+        'studentName' => $user['name'] ?? 'Student',
+        'status' => 'Pending',
+        'createdAt' => round(microtime(true) * 1000),
+    ];
+    saveDb($db);
+    jsonOut(['ok' => true, 'xp' => $newXp, 'message' => "Redeemed \"{$prize['title']}\"!"]);
+}
+
+if ($route === 'schoolhub/prizes/fulfill' && $method === 'POST') {
+    $b = getJsonBody();
+    list($user) = shRequireRole($db, $b, ['principal', 'teacher']);
+    $id = (string)($b['id'] ?? '');
+    foreach ($db['schoolhub_prize_redemptions'] ?? [] as $i => $r) {
+        if ((string)($r['id'] ?? '') === $id && ($r['schoolId'] ?? '') === ($user['schoolId'] ?? '')) {
+            $db['schoolhub_prize_redemptions'][$i]['status'] = 'Awarded';
+            break;
+        }
+    }
+    saveDb($db);
+    jsonOut(['ok' => true]);
+}
+
+// -------------------------------------------------------------
 // School & Teacher Portal Endpoints
 // -------------------------------------------------------------
 
