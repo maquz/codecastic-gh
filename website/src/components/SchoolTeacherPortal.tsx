@@ -94,13 +94,39 @@ const GHANA_REGIONS = [
     'Upper East', 'Upper West', 'Volta', 'Western', 'Western North'
 ];
 
-export const BASIC_SCHOOL_LEVELS = [
+export const SCHOOL_CLASSIFICATIONS = [
+    { value: 'preschool', label: 'Pre-School Only (KG 1 – KG 2)' },
+    { value: 'preschool_primary', label: 'Pre-School & Primary (KG 1 – Basic 6)' },
+    { value: 'primary', label: 'Primary School Only (Basic 1 – Basic 6)' },
+    { value: 'basic_full', label: 'Full Basic School (KG 1 – Basic 9)' },
+    { value: 'jhs', label: 'Junior High School Only (Basic 7 – Basic 9)' },
+    { value: 'shs', label: 'Senior High School Only (SHS 1 – SHS 3)' },
+] as const;
+
+export const PRESCHOOL_LEVELS = [
+    { id: 'KG 1', label: 'KG 1' },
+    { id: 'KG 2', label: 'KG 2' },
+];
+
+export const PRIMARY_LEVELS = [
+    { id: '1', label: 'Basic 1' },
+    { id: '2', label: 'Basic 2' },
+    { id: '3', label: 'Basic 3' },
     { id: '4', label: 'Basic 4' },
     { id: '5', label: 'Basic 5' },
     { id: '6', label: 'Basic 6' },
+];
+
+export const JHS_LEVELS = [
     { id: '7', label: 'Basic 7 (JHS 1 / BECE)' },
     { id: '8', label: 'Basic 8 (JHS 2 / BECE)' },
     { id: '9', label: 'Basic 9 (JHS 3 / BECE)' },
+];
+
+export const BASIC_SCHOOL_LEVELS = [
+    ...PRESCHOOL_LEVELS,
+    ...PRIMARY_LEVELS,
+    ...JHS_LEVELS,
 ];
 
 export const SHS_SCHOOL_LEVELS = [
@@ -124,24 +150,17 @@ export const STANDARD_SUBJECTS = [
 ];
 
 export const ALL_POSSIBLE_LEVELS = [
-    { id: '4', label: 'Basic 4' },
-    { id: '5', label: 'Basic 5' },
-    { id: '6', label: 'Basic 6' },
-    { id: '7', label: 'Basic 7 (JHS 1 / BECE)' },
-    { id: '8', label: 'Basic 8 (JHS 2 / BECE)' },
-    { id: '9', label: 'Basic 9 (JHS 3 / BECE)' },
-    { id: 'SHS 1', label: 'SHS 1' },
-    { id: 'SHS 2', label: 'SHS 2' },
-    { id: 'SHS 3', label: 'SHS 3 (WASSCE)' },
+    ...BASIC_SCHOOL_LEVELS,
+    ...SHS_SCHOOL_LEVELS,
 ];
 
 export function isBasicSchoolOnly(schoolName?: string, category?: string): boolean {
     const cat = String(category || '').trim().toLowerCase();
-    if (cat === 'basic' || cat === 'bece' || cat === 'jhs' || cat === 'primary') return true;
-    if (cat === 'shs' || cat === 'senior high' || cat === 'senior_high' || cat === 'wassce' || cat === 'combined') return false;
+    if (['preschool', 'preschool_primary', 'primary', 'basic_full', 'basic', 'bece', 'jhs'].includes(cat)) return true;
+    if (cat === 'shs' || cat === 'senior high' || cat === 'senior_high' || cat === 'wassce') return false;
     const name = String(schoolName || '').toLowerCase();
-    if (name.includes('shs') || name.includes('senior high') || name.includes('combined')) return false;
-    if (name.includes('jhs') || name.includes('junior high') || name.includes('basic') || name.includes('primary') || name.includes('preparatory') || name.includes('prep')) {
+    if (name.includes('shs') || name.includes('senior high')) return false;
+    if (name.includes('jhs') || name.includes('junior high') || name.includes('basic') || name.includes('primary') || name.includes('preparatory') || name.includes('prep') || name.includes('kindergarten') || name.includes('nursery')) {
         return true;
     }
     return false;
@@ -150,7 +169,7 @@ export function isBasicSchoolOnly(schoolName?: string, category?: string): boole
 export function isShsSchoolOnly(schoolName?: string, category?: string): boolean {
     const cat = String(category || '').trim().toLowerCase();
     if (cat === 'shs' || cat === 'senior high' || cat === 'senior_high' || cat === 'wassce') return true;
-    if (cat === 'basic' || cat === 'bece' || cat === 'jhs' || cat === 'primary' || cat === 'combined') return false;
+    if (['preschool', 'preschool_primary', 'primary', 'basic_full', 'basic', 'bece', 'jhs'].includes(cat)) return false;
     const name = String(schoolName || '').toLowerCase();
     if (name.includes('basic') || name.includes('jhs') || name.includes('junior high') || name.includes('primary')) return false;
     if (name.includes('shs') || name.includes('senior high')) return true;
@@ -158,8 +177,14 @@ export function isShsSchoolOnly(schoolName?: string, category?: string): boolean
 }
 
 export function getSchoolAvailableLevels(schoolName?: string, category?: string) {
+    const cat = String(category || '').trim().toLowerCase();
+    if (cat === 'preschool') return PRESCHOOL_LEVELS;
+    if (cat === 'preschool_primary') return [...PRESCHOOL_LEVELS, ...PRIMARY_LEVELS];
+    if (cat === 'primary') return PRIMARY_LEVELS;
+    if (cat === 'jhs') return JHS_LEVELS;
+    if (cat === 'basic_full' || cat === 'basic') return BASIC_SCHOOL_LEVELS;
+    if (cat === 'shs' || isShsSchoolOnly(schoolName, category)) return SHS_SCHOOL_LEVELS;
     if (isBasicSchoolOnly(schoolName, category)) return BASIC_SCHOOL_LEVELS;
-    if (isShsSchoolOnly(schoolName, category)) return SHS_SCHOOL_LEVELS;
     return ALL_POSSIBLE_LEVELS;
 }
 

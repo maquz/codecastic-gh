@@ -29,6 +29,11 @@ const STANDARD_SUBJECTS = [
 ];
 
 const GRADE_LEVELS: { value: string; label: string }[] = [
+    { value: 'KG 1', label: 'KG 1' },
+    { value: 'KG 2', label: 'KG 2' },
+    { value: '1', label: 'Basic 1' },
+    { value: '2', label: 'Basic 2' },
+    { value: '3', label: 'Basic 3' },
     { value: '4', label: 'Basic 4' },
     { value: '5', label: 'Basic 5' },
     { value: '6', label: 'Basic 6' },

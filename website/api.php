@@ -6837,6 +6837,9 @@ if ($route === 'schoolhub/settings/save' && $method === 'POST') {
             foreach (['name', 'category', 'academicYear', 'activeTerm', 'vacationDate', 'nextTermDate', 'headteacherName', 'motto', 'phone', 'address', 'region', 'district', 'town'] as $k) {
                 if (isset($b[$k])) $s[$k] = trim((string)$b[$k]);
             }
+            if (isset($b['terms']) && is_array($b['terms'])) {
+                $s['terms'] = $b['terms'];
+            }
             $s['updatedAt'] = round(microtime(true) * 1000);
             $db['schools'][$idx] = $s;
             $updated = $s;

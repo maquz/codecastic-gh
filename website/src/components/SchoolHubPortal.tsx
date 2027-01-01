@@ -13,6 +13,7 @@ import {
     getSchoolAvailableLevels,
     isShsSchoolOnly,
     isBasicSchoolOnly,
+    SCHOOL_CLASSIFICATIONS,
 } from './SchoolTeacherPortal';
 import {
     School,
@@ -149,7 +150,7 @@ export default function SchoolHubPortal() {
     const [showRegPassword, setShowRegPassword] = useState(false);
     const [regSchoolName, setRegSchoolName] = useState('');
     const [regSchoolCode, setRegSchoolCode] = useState('');
-    const [regCategory, setRegCategory] = useState<'Basic' | 'SHS' | 'Combined'>('Basic');
+    const [regCategory, setRegCategory] = useState<string>('basic_full');
     const [regRegion, setRegRegion] = useState('Greater Accra');
     const [regDistrict, setRegDistrict] = useState(() => getDistrictsForRegion('Greater Accra')[0] || '');
     const [regTown, setRegTown] = useState('');
@@ -724,15 +725,17 @@ export default function SchoolHubPortal() {
                                                 />
                                             </div>
                                             <div>
-                                                <label className="block text-xs font-semibold text-slate-700 mb-1">School Level</label>
+                                                <label className="block text-xs font-semibold text-slate-700 mb-1">School Classification</label>
                                                 <select
                                                     value={regCategory}
-                                                    onChange={(e) => setRegCategory(e.target.value as any)}
+                                                    onChange={(e) => setRegCategory(e.target.value)}
                                                     className="input"
                                                 >
-                                                    <option value="Basic">Basic School (Basic 4–9 / BECE)</option>
-                                                    <option value="SHS">Senior High School (SHS 1–3 / WASSCE)</option>
-                                                    <option value="Combined">Combined (Basic 4–9 &amp; SHS 1–3)</option>
+                                                    {SCHOOL_CLASSIFICATIONS.map((c) => (
+                                                        <option key={c.value} value={c.value}>
+                                                            {c.label}
+                                                        </option>
+                                                    ))}
                                                 </select>
                                             </div>
                                         </div>
@@ -1186,7 +1189,8 @@ function DashboardModule({
         if (s?.classSection) return String(s.classSection);
         const lvl = String(s?.gradeLevel || '').trim();
         if (!lvl) return 'Unassigned';
-        return lvl.toLowerCase().startsWith('shs') || lvl.toLowerCase().startsWith('basic')
+        const low = lvl.toLowerCase();
+        return low.startsWith('shs') || low.startsWith('basic') || low.startsWith('kg')
             ? lvl
             : `Basic ${lvl}`;
     };
@@ -1239,13 +1243,20 @@ function DashboardModule({
                 return tSecs.includes(clsName.toLowerCase()) || tLvls.includes(sLvl);
             });
             const lvl = String(s.gradeLevel || '');
-            const stageTag = lvl.toLowerCase().includes('shs')
-                ? lvl
-                : ['7', '8', '9'].includes(lvl)
-                  ? `JHS ${Number(lvl) - 6}`
-                  : lvl
-                    ? `Basic ${lvl}`
-                    : 'Class';
+            const lowLvl = lvl.toLowerCase();
+            const stageTag = lowLvl.includes('kg')
+                ? 'Pre-School'
+                : lowLvl.includes('shs')
+                  ? lvl
+                  : ['1', '2', '3'].includes(lvl)
+                    ? 'Lower Primary'
+                    : ['4', '5', '6'].includes(lvl)
+                      ? 'Upper Primary'
+                      : ['7', '8', '9'].includes(lvl)
+                        ? `JHS ${Number(lvl) - 6}`
+                        : lvl
+                          ? `Basic ${lvl}`
+                          : 'Class';
             classMap.set(clsName, {
                 name: clsName,
                 subLabel: stageTag,
@@ -4079,12 +4090,36 @@ function CommunicationModule({ hubRole, token, user, announcements, messages, co
 /* MODULE 7: School Setup (Principal Only)                            */
 /* ================================================================== */
 function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
+    const normalizeCategory = (cat?: string) => {
+        const c = String(cat || 'basic_full').toLowerCase();
+        if (c === 'basic') return 'basic_full';
+        if (c === 'combined') return 'basic_full';
+        return SCHOOL_CLASSIFICATIONS.some((x) => x.value === c) ? c : 'basic_full';
+    };
     const [name, setName] = useState(school?.name || '');
-    const [category, setCategory] = useState(school?.category || 'Basic');
+    const [category, setCategory] = useState(normalizeCategory(school?.category));
     const [academicYear, setAcademicYear] = useState(school?.academicYear || '2026/2027');
     const [activeTerm, setActiveTerm] = useState(school?.activeTerm || 'Term 1');
-    const [vacationDate, setVacationDate] = useState(school?.vacationDate || '');
-    const [nextTermDate, setNextTermDate] = useState(school?.nextTermDate || '');
+    const [termsMap, setTermsMap] = useState<Record<string, { startDate: string; vacationDate: string; nextTermDate: string }>>(() => {
+        const saved = school?.terms || {};
+        return {
+            'Term 1': {
+                startDate: saved['Term 1']?.startDate || '',
+                vacationDate: saved['Term 1']?.vacationDate || (school?.activeTerm === 'Term 1' || !school?.activeTerm ? school?.vacationDate || '' : ''),
+                nextTermDate: saved['Term 1']?.nextTermDate || (school?.activeTerm === 'Term 1' || !school?.activeTerm ? school?.nextTermDate || '' : ''),
+            },
+            'Term 2': {
+                startDate: saved['Term 2']?.startDate || '',
+                vacationDate: saved['Term 2']?.vacationDate || (school?.activeTerm === 'Term 2' ? school?.vacationDate || '' : ''),
+                nextTermDate: saved['Term 2']?.nextTermDate || (school?.activeTerm === 'Term 2' ? school?.nextTermDate || '' : ''),
+            },
+            'Term 3': {
+                startDate: saved['Term 3']?.startDate || '',
+                vacationDate: saved['Term 3']?.vacationDate || (school?.activeTerm === 'Term 3' ? school?.vacationDate || '' : ''),
+                nextTermDate: saved['Term 3']?.nextTermDate || (school?.activeTerm === 'Term 3' ? school?.nextTermDate || '' : ''),
+            },
+        };
+    });
     const [headteacherName, setHeadteacherName] = useState(school?.headteacherName || '');
     const [region, setRegion] = useState(school?.region || 'Greater Accra');
     const [district, setDistrict] = useState(school?.district || getDistrictsForRegion(school?.region || 'Greater Accra')[0] || '');
@@ -4093,6 +4128,17 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
     const [phone, setPhone] = useState(school?.phone || '');
     const [address, setAddress] = useState(school?.address || '');
     const [busy, setBusy] = useState(false);
+
+    const activeTermDates = termsMap[activeTerm] || { startDate: '', vacationDate: '', nextTermDate: '' };
+    const updateTermField = (termKey: string, field: 'startDate' | 'vacationDate' | 'nextTermDate', val: string) => {
+        setTermsMap((prev) => ({
+            ...prev,
+            [termKey]: {
+                ...(prev[termKey] || { startDate: '', vacationDate: '', nextTermDate: '' }),
+                [field]: val,
+            },
+        }));
+    };
 
     const save = async (e: FormEvent) => {
         e.preventDefault();
@@ -4104,8 +4150,9 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
                 category,
                 academicYear,
                 activeTerm,
-                vacationDate,
-                nextTermDate,
+                vacationDate: activeTermDates.vacationDate,
+                nextTermDate: activeTermDates.nextTermDate,
+                terms: termsMap,
                 headteacherName,
                 region,
                 district,
@@ -4114,7 +4161,7 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
                 phone,
                 address,
             });
-            flash(true, 'School & academic year settings saved.');
+            flash(true, 'School, classification & academic term settings saved.');
             onRefresh();
         } catch (err) {
             flash(false, errMsg(err, 'Could not save settings.'));
@@ -4124,19 +4171,21 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
     };
 
     return (
-        <form onSubmit={save} className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs space-y-4 max-w-2xl">
-            <h2 className="text-base font-extrabold text-slate-900">Academic Year &amp; School Configuration</h2>
+        <form onSubmit={save} className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs space-y-5 max-w-3xl">
+            <h2 className="text-base font-extrabold text-slate-900">Academic Terms &amp; School Configuration</h2>
             <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">School Name</label>
                     <input value={name} onChange={(e) => setName(e.target.value)} className="input" />
                 </div>
                 <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">School Level (Controls ExamHub)</label>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">School Classification (Controls Classes &amp; ExamHub)</label>
                     <select value={category} onChange={(e) => setCategory(e.target.value)} className="input">
-                        <option value="Basic">Basic School (Basic 4–9 / BECE)</option>
-                        <option value="SHS">Senior High School (SHS 1–3 / WASSCE)</option>
-                        <option value="Combined">Combined (Basic 4–9 &amp; SHS 1–3)</option>
+                        {SCHOOL_CLASSIFICATIONS.map((c) => (
+                            <option key={c.value} value={c.value}>
+                                {c.label}
+                            </option>
+                        ))}
                     </select>
                 </div>
                 <div>
@@ -4151,14 +4200,63 @@ function SchoolSetupModule({ token, school, onRefresh, flash }: any) {
                         <option value="Term 3">Term 3</option>
                     </select>
                 </div>
-                <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">Vacation Date (Report Card)</label>
-                    <input type="date" value={vacationDate} onChange={(e) => setVacationDate(e.target.value)} className="input" />
+            </div>
+
+            {/* 3-Term Academic Calendar Setup */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-slate-800">Academic Terms Calendar (Term 1 – Term 3)</h3>
+                    <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-[#364c83]">
+                        Active: {activeTerm}
+                    </span>
                 </div>
-                <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">Next Term Begins Date (Report Card)</label>
-                    <input type="date" value={nextTermDate} onChange={(e) => setNextTermDate(e.target.value)} className="input" />
+                <div className="space-y-2.5">
+                    {(['Term 1', 'Term 2', 'Term 3'] as const).map((tKey) => {
+                        const tVals = termsMap[tKey] || { startDate: '', vacationDate: '', nextTermDate: '' };
+                        return (
+                            <div
+                                key={tKey}
+                                className={`grid gap-2 sm:grid-cols-4 items-end rounded-lg border p-2.5 ${
+                                    activeTerm === tKey ? 'border-[#364c83] bg-white' : 'border-slate-200 bg-white/60'
+                                }`}
+                            >
+                                <div className="text-xs font-bold text-slate-800 self-center">
+                                    {tKey} {activeTerm === tKey && <span className="text-[10px] text-[#364c83]">(Active)</span>}
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Start Date</label>
+                                    <input
+                                        type="date"
+                                        value={tVals.startDate}
+                                        onChange={(e) => updateTermField(tKey, 'startDate', e.target.value)}
+                                        className="input text-xs"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Vacation Date</label>
+                                    <input
+                                        type="date"
+                                        value={tVals.vacationDate}
+                                        onChange={(e) => updateTermField(tKey, 'vacationDate', e.target.value)}
+                                        className="input text-xs"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Next Term Begins</label>
+                                    <input
+                                        type="date"
+                                        value={tVals.nextTermDate}
+                                        onChange={(e) => updateTermField(tKey, 'nextTermDate', e.target.value)}
+                                        className="input text-xs"
+                                    />
+                                </div>
+                            </div>
+                        );
+                    })}
                 </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">Headteacher / Principal Name</label>
                     <input value={headteacherName} onChange={(e) => setHeadteacherName(e.target.value)} placeholder="e.g. Dr. Kwame Mensah" className="input" />
@@ -5212,23 +5310,24 @@ function ExamHubModule({ school, hubRole, token }: { school?: any; hubRole?: Hub
         );
     }
 
-    const rawCat = String(school?.category || 'Basic').trim().toLowerCase();
-    const isBasicOnly = rawCat === 'basic';
+    const rawCat = String(school?.category || 'basic_full').trim().toLowerCase();
     const isShsOnly = rawCat === 'shs';
+    const isPreschoolOnly = rawCat === 'preschool';
 
     // Strictly limit to school-level exam tracks (exclude GTLE & GES Promotion)
     const allowedTracks = TRACKS.filter((t) => {
         if (t.slug === 'gtle' || t.slug === 'ges-promotion') return false;
-        if (isBasicOnly) return t.slug === 'basic' || t.slug === 'bece';
+        if (isPreschoolOnly) return false;
         if (isShsOnly) return t.slug === 'shs' || t.slug === 'wassce';
-        return t.slug === 'basic' || t.slug === 'bece' || t.slug === 'shs' || t.slug === 'wassce';
+        return t.slug === 'basic' || t.slug === 'bece';
     });
 
-    const levelSummary = isBasicOnly
-        ? 'Basic School (Basic 4 to 9 / BECE)'
+    const matchedClass = SCHOOL_CLASSIFICATIONS.find((c) => c.value === rawCat);
+    const levelSummary = matchedClass
+        ? matchedClass.label
         : isShsOnly
-        ? 'Senior High School (SHS 1 to 3 / WASSCE)'
-        : 'Combined School (Basic 4–9 / BECE & SHS 1–3 / WASSCE)';
+        ? 'Senior High School Only (SHS 1 – SHS 3)'
+        : 'Full Basic School (KG 1 – Basic 9)';
 
     return (
         <div className="space-y-5">
