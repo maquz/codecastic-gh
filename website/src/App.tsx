@@ -10,6 +10,7 @@ import Exams from './pages/Exams';
 import Governance from './pages/Governance';
 import Contact from './pages/Contact';
 import Inbox from './pages/Inbox';
+import WebsiteAiWidget from './components/WebsiteAiWidget';
 
 const TITLES: Record<Route, string> = {
     home: 'Codecastic GH | Innovating Today, Transforming Tomorrow',
@@ -169,6 +170,7 @@ function App() {
                     </div>
                 </div>
             </footer>
+            <WebsiteAiWidget />
         </>
     );
 }

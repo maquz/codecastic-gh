@@ -4244,6 +4244,41 @@ function LessonHubModule({ hubRole, isSystemSuperAdmin, user, token, school, les
 
     const [previewLesson, setPreviewLesson] = useState<any | null>(null);
     const [previewSpecial, setPreviewSpecial] = useState<any | null>(null);
+    const [aiDraftingLesson, setAiDraftingLesson] = useState(false);
+
+    const draftLessonWithAi = async () => {
+        if (!topic.trim()) {
+            flash(false, 'Enter a Lesson Topic first so AI can draft the lesson plan.');
+            return;
+        }
+        setAiDraftingLesson(true);
+        try {
+            const res = await api.post('/api/ai/draft-lesson', {
+                token,
+                subject,
+                classSection,
+                week,
+                topic,
+                strand,
+                subStrand,
+                indicator,
+                duration,
+            });
+            const d = res.data?.draft;
+            if (d) {
+                if (d.objectives) setObjectives(d.objectives);
+                if (d.tlms) setTlms(d.tlms);
+                if (d.activities) setActivities(d.activities);
+                if (d.assessment) setAssessment(d.assessment);
+                if (d.homework) setHomework(d.homework);
+                flash(true, 'AI drafted your lesson plan! Review and adjust before saving.');
+            }
+        } catch (err) {
+            flash(false, errMsg(err, 'Could not draft lesson plan with AI.'));
+        } finally {
+            setAiDraftingLesson(false);
+        }
+    };
 
     const handleSpecialFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -4634,10 +4669,21 @@ function LessonHubModule({ hubRole, isSystemSuperAdmin, user, token, school, les
             {/* SCHOOL LESSON PLANS VIEW */}
             {hubView === 'school' && canAuthor && (
                 <form onSubmit={saveLesson} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3.5">
-                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                        <Plus size={15} className="text-[#364c83]" />
-                        Create New Lesson Plan / Notes
-                    </h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                            <Plus size={15} className="text-[#364c83]" />
+                            Create New Lesson Plan / Notes
+                        </h3>
+                        <button
+                            type="button"
+                            onClick={draftLessonWithAi}
+                            disabled={aiDraftingLesson}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-[#364c83] hover:bg-indigo-100 disabled:opacity-50"
+                        >
+                            {aiDraftingLesson ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                            {aiDraftingLesson ? 'Drafting with AI...' : 'Draft Lesson Plan with AI'}
+                        </button>
+                    </div>
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         <select value={week} onChange={(e) => setWeek(e.target.value)} className="input">
                             {Array.from({ length: 14 }, (_, i) => `Week ${i + 1}`).map((w) => (
@@ -5384,6 +5430,7 @@ function ReportCardModal({
     // Conduct, Interest & Teacher Remarks (editable by Principal / Teacher)
     const canEditMeta = hubRole === 'principal' || hubRole === 'teacher';
     const [editingMeta, setEditingMeta] = useState(false);
+    const [aiDraftingRemark, setAiDraftingRemark] = useState(false);
     const [conduct, setConduct] = useState(reportMeta?.conduct || 'Satisfactory & Respectful');
     const [interest, setInterest] = useState(reportMeta?.interest || 'Reading, Problem Solving & Group Work');
     const [teacherRemarks, setTeacherRemarks] = useState(
@@ -5616,7 +5663,44 @@ function ReportCardModal({
                                 </div>
                             </div>
                             <div>
-                                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Class Teacher Remarks</label>
+                                <div className="flex items-center justify-between mb-0.5">
+                                    <label className="block text-[10px] font-bold text-slate-500">Class Teacher Remarks</label>
+                                    <button
+                                        type="button"
+                                        disabled={aiDraftingRemark}
+                                        onClick={async () => {
+                                            setAiDraftingRemark(true);
+                                            try {
+                                                const subSummary = grades
+                                                    .slice(0, 8)
+                                                    .map((g: any) => `${g.subject}: ${g.total ?? Number(g.caScore || 0) + Number(g.examScore || 0)}%`)
+                                                    .join(', ');
+                                                const attPct = attendance.length > 0 ? Math.round((presentDays / attendance.length) * 100) : 100;
+                                                const res = await api.post('/api/ai/draft-remark', {
+                                                    token,
+                                                    studentName: student?.name,
+                                                    gradeLevel: student?.classSection || `Basic ${student?.gradeLevel}`,
+                                                    classAverage,
+                                                    attendanceRate: attPct,
+                                                    subjectsSummary: subSummary,
+                                                });
+                                                if (res.data?.draft) {
+                                                    if (res.data.draft.conduct) setConduct(res.data.draft.conduct);
+                                                    if (res.data.draft.interest) setInterest(res.data.draft.interest);
+                                                    if (res.data.draft.teacherRemarks) setTeacherRemarks(res.data.draft.teacherRemarks);
+                                                }
+                                            } catch {
+                                                // fallback silently keeps existing remark
+                                            } finally {
+                                                setAiDraftingRemark(false);
+                                            }
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#364c83] hover:bg-indigo-100 disabled:opacity-50"
+                                    >
+                                        {aiDraftingRemark ? <Loader2 size={10} className="animate-spin" /> : <Sparkles size={10} />}
+                                        {aiDraftingRemark ? 'Drafting...' : 'AI Draft Remark'}
+                                    </button>
+                                </div>
                                 <input value={teacherRemarks} onChange={(e) => setTeacherRemarks(e.target.value)} className="input bg-white text-xs" />
                             </div>
                             <div className="flex gap-2">

@@ -695,6 +695,54 @@ export function TeacherPortalView({
     const [customQuestions, setCustomQuestions] = useState<CustomQuestionItem[]>([
         createBlankCustomQuestion('multiple_choice')
     ]);
+    const [aiTopic, setAiTopic] = useState('');
+    const [aiCount, setAiCount] = useState(4);
+    const [aiIncludePassage, setAiIncludePassage] = useState(false);
+    const [aiGenerating, setAiGenerating] = useState(false);
+
+    const handleGenerateAiQuestions = async () => {
+        if (!aiTopic.trim()) {
+            alert('Please enter a topic for AI question generation.');
+            return;
+        }
+        setAiGenerating(true);
+        try {
+            const res = await api.post('/api/ai/generate-questions', {
+                token,
+                subject: quizSubject,
+                gradeLevel: quizLevel || String(user.gradeLevel || 'Basic 8'),
+                topic: aiTopic.trim(),
+                count: aiCount,
+                includePassage: aiIncludePassage,
+            });
+            const generated: any[] = res.data?.questions || [];
+            if (generated.length > 0) {
+                const mapped: CustomQuestionItem[] = generated.map((q) => ({
+                    type: 'multiple_choice',
+                    text: q.passage ? `${q.passage}\n\n${q.text}` : q.text,
+                    options: q.options || ['', '', '', ''],
+                    correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
+                    acceptedAnswer: '',
+                    longAnswer: false,
+                    allowedFileTypes: 'any',
+                    explanation: q.explanation || '',
+                }));
+                setCustomQuestions((prev) => {
+                    const isFirstBlank =
+                        prev.length === 1 &&
+                        !prev[0].text.trim() &&
+                        prev[0].options.every((o) => !o.trim());
+                    return isFirstBlank ? mapped : [...prev, ...mapped];
+                });
+                setAiTopic('');
+            }
+        } catch (err) {
+            const msg = (err as any)?.response?.data?.error || (err as any)?.message || 'Could not generate questions with AI.';
+            alert(msg);
+        } finally {
+            setAiGenerating(false);
+        }
+    };
 
 
     const [catalogSubjects, setCatalogSubjects] = useState<CatalogSubjectItem[]>([]);
@@ -2265,6 +2313,52 @@ export function TeacherPortalView({
                                             >
                                                 <Upload size={13} />
                                                 <span>+ Upload File</span>
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 space-y-2">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-xs font-bold text-[#364c83] flex items-center gap-1.5">
+                                                <Sparkles size={14} />
+                                                Generate Questions with AI ({quizSubject} · {String(quizLevel || user.gradeLevel || 'All Levels')})
+                                            </span>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <input
+                                                type="text"
+                                                value={aiTopic}
+                                                onChange={(e) => setAiTopic(e.target.value)}
+                                                placeholder="Enter topic (e.g. Photosynthesis, Linear Equations, Comprehension)"
+                                                className="input flex-1 min-w-[200px] bg-white text-xs"
+                                            />
+                                            <select
+                                                value={aiCount}
+                                                onChange={(e) => setAiCount(Number(e.target.value))}
+                                                className="input !w-auto bg-white text-xs"
+                                            >
+                                                <option value={2}>2 Qs</option>
+                                                <option value={4}>4 Qs</option>
+                                                <option value={6}>6 Qs</option>
+                                                <option value={8}>8 Qs</option>
+                                            </select>
+                                            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={aiIncludePassage}
+                                                    onChange={(e) => setAiIncludePassage(e.target.checked)}
+                                                    className="rounded border-slate-300 text-[#364c83]"
+                                                />
+                                                Include Passage
+                                            </label>
+                                            <button
+                                                type="button"
+                                                disabled={aiGenerating}
+                                                onClick={handleGenerateAiQuestions}
+                                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#364c83] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1f2d57] disabled:opacity-50"
+                                            >
+                                                {aiGenerating ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                                                {aiGenerating ? 'Generating...' : 'Generate'}
                                             </button>
                                         </div>
                                     </div>

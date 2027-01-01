@@ -4416,6 +4416,195 @@ MANDATORY PEDAGOGICAL & RESEARCH REQUIREMENTS:
     ]);
 }
 
+// AI Lesson Plan Drafter (School Hub -> Lesson Hub)
+if ($route === 'ai/draft-lesson' && $method === 'POST') {
+    $b = getJsonBody();
+    shRequireRole($db, $b, ['principal', 'teacher']);
+    $subject = trim((string)($b['subject'] ?? 'General Studies'));
+    $classSection = trim((string)($b['classSection'] ?? 'Basic 8'));
+    $week = trim((string)($b['week'] ?? 'Week 1'));
+    $topic = trim((string)($b['topic'] ?? ''));
+    $strand = trim((string)($b['strand'] ?? ''));
+    $subStrand = trim((string)($b['subStrand'] ?? ''));
+    $indicator = trim((string)($b['indicator'] ?? ''));
+    $duration = trim((string)($b['duration'] ?? '60 mins'));
+    if ($topic === '') errorOut('Enter a Lesson Topic first so AI can draft the lesson plan.', 400);
+
+    $ai = getAiSettings($db);
+    $draft = null;
+    if (!empty($ai['enabled']) && !empty($ai['apiKey'])) {
+        $prompt = "You are a Ghanaian NaCCA / GES curriculum specialist. Draft a practical classroom lesson plan for:\n"
+            . "- Subject: $subject\n- Class: $classSection\n- Week: $week ($duration)\n- Topic: $topic\n"
+            . ($strand !== '' ? "- Strand: $strand\n" : '')
+            . ($subStrand !== '' ? "- Sub-Strand: $subStrand\n" : '')
+            . ($indicator !== '' ? "- Indicator: $indicator\n" : '')
+            . "\nRespond ONLY with valid JSON (no markdown fences) with exact keys:\n"
+            . "{\"objectives\":\"...\",\"tlms\":\"...\",\"activities\":\"...\",\"assessment\":\"...\",\"homework\":\"...\"}";
+        $raw = callGeminiApi($prompt, $ai['apiKey'], $ai['model']);
+        if ($raw) {
+            $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim($raw));
+            $parsed = json_decode($clean, true);
+            if (is_array($parsed) && isset($parsed['objectives'])) {
+                $draft = [
+                    'objectives' => trim((string)($parsed['objectives'] ?? '')),
+                    'tlms' => trim((string)($parsed['tlms'] ?? '')),
+                    'activities' => trim((string)($parsed['activities'] ?? '')),
+                    'assessment' => trim((string)($parsed['assessment'] ?? '')),
+                    'homework' => trim((string)($parsed['homework'] ?? '')),
+                ];
+            }
+        }
+    }
+
+    if (!$draft) {
+        $draft = [
+            'objectives' => "By the end of the lesson, learners in $classSection will be able to explain key concepts of $topic and apply them to solve real-world examples.",
+            'tlms' => "$subject textbook, whiteboard/markers, flashcards, and practical demonstration charts on $topic.",
+            'activities' => "1. Starter (10 mins): Review prior knowledge with quick oral questions.\n2. Main Activity (35 mins): Guided explanation and group work on $topic.\n3. Plenary (15 mins): Learners present findings and summarize key takeaways.",
+            'assessment' => "Short 5-question oral/written check on $topic to verify understanding.",
+            'homework' => "Write 3 practical examples or solve 4 practice exercises related to $topic.",
+        ];
+    }
+
+    jsonOut(['ok' => true, 'draft' => $draft]);
+}
+
+// AI Terminal Report Remark Drafter (School Hub -> Academics & Gradebook)
+if ($route === 'ai/draft-remark' && $method === 'POST') {
+    $b = getJsonBody();
+    shRequireRole($db, $b, ['principal', 'teacher']);
+    $studentName = trim((string)($b['studentName'] ?? 'The student'));
+    $gradeLevel = trim((string)($b['gradeLevel'] ?? 'Basic 8'));
+    $classAverage = (float)($b['classAverage'] ?? 0);
+    $attendanceRate = (float)($b['attendanceRate'] ?? 100);
+    $subjectsSummary = trim((string)($b['subjectsSummary'] ?? ''));
+
+    $ai = getAiSettings($db);
+    $result = null;
+    if (!empty($ai['enabled']) && !empty($ai['apiKey'])) {
+        $prompt = "You are a Ghanaian class teacher writing an official terminal report card remark.\n"
+            . "Student: $studentName ($gradeLevel)\n"
+            . "Overall Average: {$classAverage}%\nAttendance Rate: {$attendanceRate}%\n"
+            . ($subjectsSummary !== '' ? "Subject Performance: $subjectsSummary\n" : '')
+            . "\nRespond ONLY with valid JSON (no markdown fences) with keys:\n"
+            . "{\"conduct\":\"short 3-5 word phrase\",\"interest\":\"short 4-7 word phrase\",\"teacherRemarks\":\"one warm, specific 1-2 sentence teacher remark\"}";
+        $raw = callGeminiApi($prompt, $ai['apiKey'], $ai['model']);
+        if ($raw) {
+            $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim($raw));
+            $parsed = json_decode($clean, true);
+            if (is_array($parsed) && isset($parsed['teacherRemarks'])) {
+                $result = [
+                    'conduct' => trim((string)($parsed['conduct'] ?? 'Respectful & Cooperative')),
+                    'interest' => trim((string)($parsed['interest'] ?? 'Reading & Problem Solving')),
+                    'teacherRemarks' => trim((string)($parsed['teacherRemarks'] ?? '')),
+                ];
+            }
+        }
+    }
+
+    if (!$result) {
+        $remark = $classAverage >= 80
+            ? "$studentName demonstrated outstanding academic excellence this term with {$classAverage}% average. Keep up the exemplary focus!"
+            : ($classAverage >= 60
+                ? "$studentName showed commendable progress this term ({$classAverage}%). Consistent revision will push performance even higher."
+                : "$studentName has steady potential and is encouraged to dedicate extra practice time to core subjects next term.");
+        $result = [
+            'conduct' => 'Satisfactory & Respectful',
+            'interest' => 'Reading, Problem Solving & Group Work',
+            'teacherRemarks' => $remark,
+        ];
+    }
+
+    jsonOut(['ok' => true, 'draft' => $result]);
+}
+
+// AI Question & Passage Generator (Teachers, Principals, Admins, Editors)
+if ($route === 'ai/generate-questions' && $method === 'POST') {
+    $b = getJsonBody();
+    $token = trim((string)($b['token'] ?? ''));
+    $user = findUserByToken($db, $token);
+    if (!$user) errorOut('Authentication required', 401);
+    $role = strtolower((string)($user['role'] ?? ''));
+    $allowed = isTeacherRecord($user) || isSchoolAdminRecord($user) || isSuperAdminUser($user) || in_array($role, ['admin', 'editor', 'superadmin', 'principal', 'teacher'], true);
+    if (!$allowed) errorOut('Only teachers, principals, or admins can generate questions', 403);
+
+    $subject = trim((string)($b['subject'] ?? 'Science'));
+    $gradeLevel = trim((string)($b['gradeLevel'] ?? 'Basic 8'));
+    $topic = trim((string)($b['topic'] ?? ''));
+    $count = max(1, min(8, (int)($b['count'] ?? 4)));
+    $includePassage = !empty($b['includePassage']);
+    if ($topic === '') errorOut('Enter a topic to generate questions.', 400);
+
+    $ai = getAiSettings($db);
+    if (empty($ai['enabled']) || empty($ai['apiKey'])) {
+        errorOut('Google Gemini AI is not enabled or configured in AI & Settings.', 400);
+    }
+
+    $passageInstruction = $includePassage
+        ? "First write a rich 120-180 word reading passage/story about \"$topic\" and set the exact same \"passage\" string on all $count questions so they test comprehension of that passage."
+        : "Set \"passage\" to \"\" on each question.";
+
+    $prompt = "You are a Ghanaian WAEC / NaCCA examination setter.\n"
+        . "Generate exactly $count high-quality multiple-choice questions for $gradeLevel ($subject) on the topic: \"$topic\".\n"
+        . "$passageInstruction\n"
+        . "Each question must have 4 distinct, non-duplicate options (A-D), correctIndex (0-3), and a clear explanation.\n"
+        . "Respond ONLY with a valid JSON array (no markdown fences):\n"
+        . "[{\"text\":\"...\",\"passage\":\"...\",\"options\":[\"...\",\"...\",\"...\",\"...\"],\"correctIndex\":0,\"explanation\":\"...\"}]";
+
+    $raw = callGeminiApi($prompt, $ai['apiKey'], $ai['model']);
+    if (!$raw) {
+        errorOut('Gemini AI could not generate questions right now. Please try again.', 502);
+    }
+    $clean = preg_replace('/^```(?:json)?\s*|\s*```$/m', '', trim($raw));
+    $parsed = json_decode($clean, true);
+    if (!is_array($parsed) || empty($parsed)) {
+        errorOut('AI returned an unexpected format. Please try again.', 502);
+    }
+
+    $questions = [];
+    foreach ($parsed as $item) {
+        if (!is_array($item) || empty($item['text']) || !is_array($item['options']) || count($item['options']) < 4) continue;
+        $opts = array_values(array_slice(array_map('strval', $item['options']), 0, 4));
+        $cIdx = max(0, min(3, (int)($item['correctIndex'] ?? 0)));
+        $questions[] = [
+            'text' => trim((string)$item['text']),
+            'passage' => trim((string)($item['passage'] ?? '')),
+            'options' => $opts,
+            'correctIndex' => $cIdx,
+            'explanation' => trim((string)($item['explanation'] ?? '')),
+        ];
+    }
+    if (empty($questions)) {
+        errorOut('No valid questions were parsed from AI output. Please try again.', 502);
+    }
+
+    jsonOut(['ok' => true, 'questions' => $questions]);
+}
+
+// Public Website AI Chat Assistant
+if ($route === 'ai/website-chat' && $method === 'POST') {
+    $b = getJsonBody();
+    $message = trim((string)($b['message'] ?? ''));
+    if ($message === '') errorOut('Please enter a question.', 400);
+    if (strlen($message) > 400) $message = substr($message, 0, 400);
+
+    $ai = getAiSettings($db);
+    $reply = null;
+    if (!empty($ai['enabled']) && !empty($ai['apiKey'])) {
+        $prompt = "You are the friendly, concise AI assistant for Codecastic GH (a Ghanaian technology and education company).\n"
+            . "What Codecastic GH does: builds custom software, websites, and mobile apps; runs and secures IT systems; provides practical tech training across Ghana and Africa; and operates School Hub (a complete school management system for Principals, Teachers, Students, and Parents) and ExamHub (BECE Basic 4-9, WASSCE SHS 1-3, and GES Promotion exam practice).\n"
+            . "Keep your answer accurate, helpful, and under 3-4 short sentences. If asked for pricing or custom quotes, direct them to the Contact page (/contact).\n\n"
+            . "Visitor question: $message";
+        $reply = callGeminiApi($prompt, $ai['apiKey'], $ai['model']);
+    }
+
+    if (!$reply) {
+        $reply = 'Codecastic GH builds custom software, websites, and mobile apps, secures IT systems, and powers School Hub & ExamHub for schools across Ghana. Visit our Services or Contact page to get started!';
+    }
+
+    jsonOut(['ok' => true, 'reply' => $reply]);
+}
+
 // -------------------------------------------------------------
 // School & Teacher Portal Endpoints
 // -------------------------------------------------------------
