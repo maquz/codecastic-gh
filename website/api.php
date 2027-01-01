@@ -3778,7 +3778,15 @@ function callGeminiApi($prompt, $apiKey, $model = 'gemini-2.5-flash', &$lastErro
     ]);
 
     foreach ($candidateModels as $currentModel) {
-        $url = "https://generativelanguage.googleapis.com/v1beta/models/{$currentModel}:generateContent?key=" . urlencode($apiKey);
+        $endpoints = (strpos($apiKey, 'AQ.') === 0)
+            ? [
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/{$currentModel}:generateContent?key=" . urlencode($apiKey),
+                "https://generativelanguage.googleapis.com/v1beta/models/{$currentModel}:generateContent?key=" . urlencode($apiKey),
+            ]
+            : [
+                "https://generativelanguage.googleapis.com/v1beta/models/{$currentModel}:generateContent?key=" . urlencode($apiKey),
+            ];
+
         $payload = [
             'contents' => [
                 [
@@ -3795,60 +3803,62 @@ function callGeminiApi($prompt, $apiKey, $model = 'gemini-2.5-flash', &$lastErro
 
         $jsonData = json_encode($payload);
 
-        // Call using cURL
-        if (function_exists('curl_init')) {
-            $ch = curl_init($url);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_POST, true);
-            curl_setopt($ch, CURLOPT_POSTFIELDS, $jsonData);
-            curl_setopt($ch, CURLOPT_HTTPHEADER, [
-                'Content-Type: application/json',
-                'x-goog-api-key: ' . $apiKey,
-                'Content-Length: ' . strlen($jsonData)
-            ]);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 25);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
+        foreach ($endpoints as $url) {
+            // Call using cURL
+            if (function_exists('curl_init')) {
+                $ch = curl_init($url);
+                curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+                curl_setopt($ch, CURLOPT_POST, true);
+                curl_setopt($ch, CURLOPT_POSTFIELDS, $jsonData);
+                curl_setopt($ch, CURLOPT_HTTPHEADER, [
+                    'Content-Type: application/json',
+                    'x-goog-api-key: ' . $apiKey,
+                    'Content-Length: ' . strlen($jsonData)
+                ]);
+                curl_setopt($ch, CURLOPT_TIMEOUT, 25);
+                curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+                curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
 
-            $response = curl_exec($ch);
-            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            $curlErr = curl_error($ch);
-            curl_close($ch);
+                $response = curl_exec($ch);
+                $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                $curlErr = curl_error($ch);
+                curl_close($ch);
 
-            if ($httpCode >= 200 && $httpCode < 300 && $response) {
+                if ($httpCode >= 200 && $httpCode < 300 && $response) {
+                    $parsed = json_decode($response, true);
+                    $text = $parsed['candidates'][0]['content']['parts'][0]['text'] ?? null;
+                    if ($text) return trim($text);
+                } elseif ($response) {
+                    $errParsed = json_decode($response, true);
+                    $lastError = $errParsed['error']['message'] ?? "HTTP {$httpCode} from Gemini ({$currentModel})";
+                } elseif ($curlErr) {
+                    $lastError = "Connection error: {$curlErr}";
+                }
+            }
+
+            // Fallback using stream context
+            $opts = [
+                'http' => [
+                    'method' => 'POST',
+                    'header' => "Content-Type: application/json\r\nx-goog-api-key: {$apiKey}\r\nContent-Length: " . strlen($jsonData) . "\r\n",
+                    'content' => $jsonData,
+                    'timeout' => 25,
+                    'ignore_errors' => true
+                ],
+                'ssl' => [
+                    'verify_peer' => false,
+                    'verify_peer_name' => false
+                ]
+            ];
+            $context = stream_context_create($opts);
+            $response = @file_get_contents($url, false, $context);
+            if ($response) {
                 $parsed = json_decode($response, true);
                 $text = $parsed['candidates'][0]['content']['parts'][0]['text'] ?? null;
                 if ($text) return trim($text);
-            } elseif ($response) {
-                $errParsed = json_decode($response, true);
-                $lastError = $errParsed['error']['message'] ?? "HTTP {$httpCode} from Gemini ({$currentModel})";
-            } elseif ($curlErr) {
-                $lastError = "Connection error: {$curlErr}";
-            }
-        }
-
-        // Fallback using stream context
-        $opts = [
-            'http' => [
-                'method' => 'POST',
-                'header' => "Content-Type: application/json\r\nx-goog-api-key: {$apiKey}\r\nContent-Length: " . strlen($jsonData) . "\r\n",
-                'content' => $jsonData,
-                'timeout' => 25,
-                'ignore_errors' => true
-            ],
-            'ssl' => [
-                'verify_peer' => false,
-                'verify_peer_name' => false
-            ]
-        ];
-        $context = stream_context_create($opts);
-        $response = @file_get_contents($url, false, $context);
-        if ($response) {
-            $parsed = json_decode($response, true);
-            $text = $parsed['candidates'][0]['content']['parts'][0]['text'] ?? null;
-            if ($text) return trim($text);
-            if (!empty($parsed['error']['message'])) {
-                $lastError = $parsed['error']['message'];
+                if (!empty($parsed['error']['message'])) {
+                    $lastError = $parsed['error']['message'];
+                }
             }
         }
     }
@@ -3884,16 +3894,7 @@ if ($route === 'admin/ai-settings' && $method === 'POST') {
 
     $apiKey = trim((string)($b['apiKey'] ?? ''));
     $enabled = isset($b['enabled']) ? (bool)$b['enabled'] : true;
-    $model = !empty($b['model']) ? trim((string)$b['model']) : 'gemini-1.5-flash';
-
-    // If an API key was provided, verify it with a quick test ping
-    if ($apiKey !== '') {
-        $testPrompt = "Test ping. Respond strictly with 'OK'.";
-        $testRes = callGeminiApi($testPrompt, $apiKey, $model);
-        if (!$testRes) {
-            errorOut('Could not verify Gemini API Key with Google. Please ensure you copied a valid API key from Google AI Studio (starts with AIzaSy... or AQ...) and that your hosting allows outgoing HTTPS requests.', 400);
-        }
-    }
+    $model = !empty($b['model']) ? trim((string)$b['model']) : 'gemini-2.5-flash';
 
     // Save or update in settings
     $foundIdx = null;
@@ -3901,6 +3902,18 @@ if ($route === 'admin/ai-settings' && $method === 'POST') {
         if (isset($s['key']) && $s['key'] === 'ai_config') {
             $foundIdx = $i;
             break;
+        }
+    }
+
+    $effectiveKey = $apiKey !== '' ? $apiKey : ($foundIdx !== null ? trim((string)($db['settings'][$foundIdx]['apiKey'] ?? '')) : '');
+
+    // Verify the key (new or existing) with a quick test ping when enabled
+    if ($enabled && $effectiveKey !== '') {
+        $testPrompt = "Test ping. Respond strictly with 'OK'.";
+        $pingErr = null;
+        $testRes = callGeminiApi($testPrompt, $effectiveKey, $model, $pingErr, 32);
+        if (!$testRes) {
+            errorOut('Could not verify Gemini API Key with Google' . ($pingErr ? " ($pingErr)" : '') . '. Please paste a valid Google AI Studio API key (starts with AIzaSy...) from aistudio.google.com.', 400);
         }
     }
 
